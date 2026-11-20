@@ -16,12 +16,16 @@ CHAIN = {
     "epic": None,
     "likely_date": "2027-02-01",
     "due_date": "2027-03-01",
+    "inputs": {"start_date": "2026-11-23"},
     "chain": [
         {"epic": "LV-10", "likely_date": "2026-12-14", "due_date": "2027-01-11"},
         {"epic": "LV-11", "likely_date": "2027-02-01", "due_date": "2027-03-01"},
     ],
 }
-SINGLE = {"epic": "LV-7", "likely_date": "2027-01-04", "due_date": "2027-02-08"}
+SINGLE = {
+    "epic": "LV-7", "likely_date": "2027-01-04", "due_date": "2027-02-08",
+    "inputs": {"start_date": "2026-11-23"},
+}
 
 
 class WritebackCase(unittest.TestCase):
@@ -50,8 +54,8 @@ class TestDryRun(WritebackCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual(out["edits"], [
-            {"epic": "LV-10", "duedate": "2027-01-11"},
-            {"epic": "LV-11", "duedate": "2027-03-01"},
+            {"epic": "LV-10", "start_date": "2026-11-23", "duedate": "2027-01-11"},
+            {"epic": "LV-11", "start_date": "2026-11-23", "duedate": "2027-03-01"},
         ])
 
     def test_emits_nothing_executable_and_no_code(self):
@@ -64,12 +68,20 @@ class TestDryRun(WritebackCase):
 
     def test_single_epic_forecast_gets_one_edit(self):
         out = json.loads(self.run_cli(SINGLE, "--dry-run").stdout)
-        self.assertEqual(out["edits"], [{"epic": "LV-7", "duedate": "2027-02-08"}])
+        self.assertEqual(out["edits"], [{"epic": "LV-7", "start_date": "2026-11-23", "duedate": "2027-02-08"}])
 
     def test_no_dates_is_refused(self):
         r = self.run_cli({"epic": None, "chain": []}, "--dry-run")
         self.assertEqual(r.returncode, 2)
         self.assertIn("no epic", r.stderr)
+
+    def test_missing_start_date_is_refused(self):
+        forecast = json.loads(json.dumps(SINGLE))
+        del forecast["inputs"]
+        r = self.run_cli(forecast, "--dry-run")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("start date", r.stderr)
+        self.assertEqual(r.stdout, "")
 
 
 class TestConfirmGate(WritebackCase):
@@ -112,7 +124,10 @@ class TestDueNotLikely(WritebackCase):
         code = self.prepare(CHAIN)["code"]
         out = json.loads(self.run_cli(CHAIN, "emit", "--confirm", code).stdout)
         fields = [d["payload"]["fields"] for d in out["descriptors"]]
-        self.assertEqual(fields, [{"duedate": "2027-01-11"}, {"duedate": "2027-03-01"}])
+        self.assertEqual(fields, [
+            {"customfield_10015": "2026-11-23", "duedate": "2027-01-11"},
+            {"customfield_10015": "2026-11-23", "duedate": "2027-03-01"},
+        ])
         for likely in ("2026-12-14", "2027-02-01"):
             self.assertNotIn(likely, r_text(out))
 
@@ -121,7 +136,7 @@ class TestDueNotLikely(WritebackCase):
         data["chain"] = [{"epic": "LV-7", "likely_date": "2027-01-04", "due_date": "2027-02-08",
                           "dates": {"50": "2027-01-04", "85": "2027-02-08", "95": "2027-03-01"}}]
         out = json.loads(self.run_cli(data, "--dry-run").stdout)
-        self.assertEqual(out["edits"], [{"epic": "LV-7", "duedate": "2027-02-08"}])
+        self.assertEqual(out["edits"], [{"epic": "LV-7", "start_date": "2026-11-23", "duedate": "2027-02-08"}])
 
 
 def r_text(obj) -> str:

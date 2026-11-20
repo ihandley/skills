@@ -26,7 +26,7 @@ HISTORY = [
 def inputs(**over):
     base = {
         "epic": "LV-1",
-        "remaining_points": 60,
+        "remaining_items": 60,
         "start_date": "2026-11-23",
         "capacity_share": [0.5, 0.7],
         "seed": 7,
@@ -73,7 +73,7 @@ class TestDeterminism(ForecastCase):
 
     def test_constant_pace_gives_exact_date(self):
         hist = [{"week": f"2026-09-{d:02d}", "points": 10} for d in (7, 14, 21)]
-        out = self.ok(inputs(history=hist, capacity_share=[1, 1], remaining_points=30))
+        out = self.ok(inputs(history=hist, capacity_share=[1, 1], remaining_items=30))
         # 3 full weeks of 10 points from 2026-11-23 finish on 2026-12-14.
         self.assertEqual(out["likely_date"], "2026-12-14")
         self.assertEqual(out["due_date"], "2026-12-14")
@@ -146,12 +146,12 @@ class TestHistoryFile(ForecastCase):
 
 
 class TestBadInputs(ForecastCase):
-    def test_missing_remaining_points_refused(self):
+    def test_missing_remaining_items_refused(self):
         data = inputs()
-        del data["remaining_points"]
+        del data["remaining_items"]
         r = self.run_cli(data)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("remaining_points", r.stderr)
+        self.assertIn("remaining_items", r.stderr)
 
     def test_missing_inputs_file_refused(self):
         r = subprocess.run(
@@ -185,7 +185,7 @@ PACE_AS_OF = "2026-11-23"
 class PaceCase(ForecastCase):
     def pace_inputs(self, issues, **over):
         (self.dir / "raw.json").write_text(json.dumps({"issues": issues}))
-        data = inputs(as_of=PACE_AS_OF, assignee="ian", points_field=PTS, jira_results_file="raw.json")
+        data = inputs(as_of=PACE_AS_OF, assignee="ian", jira_results_file="raw.json")
         del data["history"]
         data.update(over)
         return data
@@ -201,13 +201,13 @@ class TestPaceCounting(PaceCase):
         self.assertEqual(len(weeks), 12)
         self.assertEqual(min(weeks), "2026-08-31")
         self.assertEqual(max(weeks), "2026-11-16")
-        self.assertEqual(weeks["2026-10-05"], 5)
-        self.assertEqual(sum(weeks.values()), 5)
+        self.assertEqual(weeks["2026-10-05"], 1)
+        self.assertEqual(sum(weeks.values()), 1)
 
     def test_counts_in_week_first_entering_testing_not_done(self):
         t = issue("A-1", 3, [("2026-09-02", "In Progress", "Testing"), ("2026-10-14", "Testing", "Done")])
         weeks, _ = self.pace([t])
-        self.assertEqual(weeks["2026-08-31"], 3)
+        self.assertEqual(weeks["2026-08-31"], 1)
         self.assertEqual(weeks["2026-10-12"], 0)
 
     def test_first_entry_wins_after_reopen(self):
@@ -216,14 +216,14 @@ class TestPaceCounting(PaceCase):
             ("2026-10-20", "Done", "In Progress"), ("2026-10-27", "In Progress", "Done"),
         ])
         weeks, _ = self.pace([t])
-        self.assertEqual(sum(weeks.values()), 3)
-        self.assertEqual(weeks["2026-08-31"], 3)
+        self.assertEqual(sum(weeks.values()), 1)
+        self.assertEqual(weeks["2026-08-31"], 1)
 
     def test_canceled_never_counts(self):
         t = issue("A-1", 8, [("2026-10-06", "In Progress", "Canceled")], status="Canceled")
         t2 = issue("A-2", 8, [("2026-10-06", "In Progress", "Testing"), ("2026-10-07", "Testing", "Canceled")], status="Canceled")
         weeks, _ = self.pace([t, t2, issue("A-3", 2, [("2026-10-06", "In Progress", "Done")])])
-        self.assertEqual(sum(weeks.values()), 2)
+        self.assertEqual(sum(weeks.values()), 1)
 
     def test_outside_window_ignored(self):
         old = issue("A-1", 5, [("2026-08-25", "In Progress", "Done")])
@@ -235,18 +235,18 @@ class TestPaceCounting(PaceCase):
         parent = issue("A-1", 8, [("2026-10-06", "In Progress", "Done")], subtasks=["A-2"])
         child = issue("A-2", 3, [("2026-10-06", "In Progress", "Done")], parent="A-1")
         weeks, _ = self.pace([parent, child])
-        self.assertEqual(sum(weeks.values()), 3)
+        self.assertEqual(sum(weeks.values()), 1)
 
     def test_parent_detected_from_child_link_alone(self):
         parent = issue("A-1", 8, [("2026-10-06", "In Progress", "Done")])
         child = issue("A-2", 3, [("2026-10-06", "In Progress", "Done")], parent="A-1")
         weeks, _ = self.pace([parent, child])
-        self.assertEqual(sum(weeks.values()), 3)
+        self.assertEqual(sum(weeks.values()), 1)
 
     def test_epic_parent_key_outside_results_does_not_hide_leaf(self):
         child = issue("A-2", 3, [("2026-10-06", "In Progress", "Done")], parent="EPIC-9")
         weeks, _ = self.pace([child])
-        self.assertEqual(sum(weeks.values()), 3)
+        self.assertEqual(sum(weeks.values()), 1)
 
 
 class TestPaceIntegrity(PaceCase):
@@ -262,7 +262,7 @@ class TestPaceIntegrity(PaceCase):
         t = issue("A-1", 5, [("2026-10-06", "Testing", "Done")])
         t["changelog"]["total"] = 1
         weeks, _ = self.pace([t])
-        self.assertEqual(weeks["2026-10-05"], 5)
+        self.assertEqual(weeks["2026-10-05"], 1)
 
     def test_queries_guidance_says_to_fetch_remaining_changelog_pages(self):
         path = self.dir / "q.json"
@@ -284,34 +284,32 @@ class TestPaceIntegrity(PaceCase):
         story = issue("A-1", 5, [("2026-10-06", "In Progress", "Done")])
         story["fields"]["issuetype"] = {"name": "Story"}
         weeks, _ = self.pace([epic, story])
-        self.assertEqual(weeks["2026-10-05"], 5)
-        weeks, _ = self.pace([epic, story], unit="items", remaining_items=5)
         self.assertEqual(weeks["2026-10-05"], 1)
 
 
 class TestPaceWarnings(PaceCase):
-    def test_unpointed_listed_and_excluded(self):
+    def test_unpointed_tickets_count(self):
         a = issue("A-1", None, [("2026-10-06", "In Progress", "Done")])
         z = issue("A-2", 0, [("2026-10-06", "In Progress", "Done")])
         b = issue("A-3", 5, [("2026-10-06", "In Progress", "Done")])
         weeks, out = self.pace([a, z, b])
-        self.assertEqual(sum(weeks.values()), 5)
-        self.assertEqual(out["unpointed"], ["A-1", "A-2"])
-        self.assertTrue(any("A-1" in w and "A-2" in w and "unpointed" in w.lower() for w in out["warnings"]))
+        self.assertEqual(sum(weeks.values()), 3)
+        self.assertEqual(out["unpointed"], [])
+        self.assertFalse(any("unpointed" in w.lower() for w in out["warnings"]))
 
-    def test_points_field_is_the_configured_one(self):
+    def test_points_field_in_inputs_is_refused(self):
+        t = issue("A-1", 4, [("2026-10-06", "In Progress", "Done")])
+        r = self.run_cli(self.pace_inputs([t], points_field="customfield_10002"))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("rerun with items", r.stderr)
+        self.assertEqual(r.stdout, "")
+
+    def test_story_points_on_the_ticket_do_not_change_the_count(self):
         t = issue("A-1", 4, [("2026-10-06", "In Progress", "Done")], pts_field="customfield_10002")
         t["fields"]["customfield_10024"] = 99
-        weeks, out = self.pace([t], points_field="customfield_10002")
-        self.assertEqual(sum(weeks.values()), 4)
-        self.assertEqual(out["inputs"]["points_field"], "customfield_10002")
-
-    def test_empty_points_field_warns(self):
-        t = issue("A-1", 4, [("2026-10-06", "In Progress", "Done")], pts_field="customfield_10002")
-        r = self.run_cli(self.pace_inputs([t]))
-        self.assertEqual(r.returncode, 2)  # no points anywhere: refused as empty history
-        self.assertIn("customfield_10024", r.stderr)
-        self.assertIn("empty", r.stderr.lower())
+        weeks, out = self.pace([t])
+        self.assertEqual(weeks["2026-10-05"], 1)
+        self.assertNotIn("points_field", out["inputs"])
 
     def test_short_history_warns(self):
         _, out = self.pace([issue("A-1", 5, [("2026-10-06", "In Progress", "Done")])])
@@ -345,7 +343,7 @@ class TestPaceWarnings(PaceCase):
             {"issues": [issue("A-2", 3, [("2026-10-13", "In Progress", "Done")])]},
         ]))
         out = self.ok(data)
-        self.assertEqual(sum(w["points"] for w in out["history"]), 5)
+        self.assertEqual(sum(w["points"] for w in out["history"]), 2)
 
 
 class TestAsOfDeterminism(PaceCase):
@@ -362,7 +360,7 @@ class TestAsOfDeterminism(PaceCase):
 
 
 class TestMaxWeeksCap(ForecastCase):
-    SLOW = dict(history=[{"week": "2026-09-07", "points": 0.001}], remaining_points=1000,
+    SLOW = dict(history=[{"week": "2026-09-07", "points": 0.001}], remaining_items=1000,
                 capacity_share=[1, 1], trials=5)
 
     def test_capped_trials_warn_instead_of_silently_writing_dates(self):
@@ -391,7 +389,7 @@ class TestQueries(ForecastCase):
         return r
 
     def test_emits_resolved_search_with_changelog_for_assignee(self):
-        r = self.queries({"assignee": "ian.handley", "as_of": PACE_AS_OF, "points_field": PTS})
+        r = self.queries({"assignee": "ian.handley", "as_of": PACE_AS_OF})
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
         op = out["operations"][0]
@@ -401,16 +399,16 @@ class TestQueries(ForecastCase):
         self.assertIn("2026-08-31", payload["jql"])
         self.assertIn("Testing", payload["jql"])
         self.assertIn("Done", payload["jql"])
-        self.assertIn(PTS, payload["fields"])
+        self.assertNotIn(PTS, payload["fields"])
         for f in ("status", "parent", "subtasks"):
             self.assertIn(f, payload["fields"])
         self.assertEqual(payload["expand"], "changelog")
         self.assertIn("jira_results_file", out["save_results_note"])
 
-    def test_default_points_field_is_10024_and_stated(self):
+    def test_pace_query_does_not_ask_for_story_points(self):
         out = json.loads(self.queries({"assignee": "ian", "as_of": PACE_AS_OF}).stdout)
-        self.assertEqual(out["points_field"], "customfield_10024")
-        self.assertIn("customfield_10024", out["operations"][0]["payload"]["fields"])
+        self.assertNotIn("points_field", out)
+        self.assertNotIn(PTS, out["operations"][0]["payload"]["fields"])
 
     def test_pace_and_scope_queries_share_one_descriptor_shape(self):
         pace = json.loads(self.queries({"assignee": "ian", "as_of": PACE_AS_OF}).stdout)
@@ -449,8 +447,8 @@ class TestQueriesScope(unittest.TestCase):
         self.assertIn("LV-1", jql)
         self.assertIn("issuetype = Epic", jql)
         self.assertIn("issuelinks", op["payload"]["fields"])
-        self.assertIn("customfield_10024", op["payload"]["fields"])
-        self.assertIn("issuelinks", " ".join(out["operations"][0]["payload"]["fields"]))
+        self.assertIn("description", op["payload"]["fields"])
+        self.assertNotIn("customfield_10024", op["payload"]["fields"])
 
     def test_second_operation_searches_child_tickets(self):
         out = json.loads(self.run_q("--key", "LV-1").stdout)
@@ -464,25 +462,27 @@ class TestQueriesScope(unittest.TestCase):
     def test_key_required(self):
         self.assertNotEqual(self.run_q().returncode, 0)
 
-    def test_points_field_comes_from_inputs_and_is_stated(self):
+    def test_points_field_in_inputs_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "i.json"
             path.write_text(json.dumps({"points_field": "customfield_10099"}))
-            out = json.loads(self.run_q("--key", "LV-1", "--inputs", str(path)).stdout)
-        self.assertEqual(out["points_field"], "customfield_10099")
-        for op in out["operations"]:
-            self.assertIn("customfield_10099", op["payload"]["fields"])
-            self.assertNotIn("customfield_10024", op["payload"]["fields"])
+            r = self.run_q("--key", "LV-1", "--inputs", str(path))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("rerun with items", r.stderr)
+        self.assertEqual(r.stdout, "")
 
-    def test_default_points_field_is_10024_and_stated(self):
+    def test_scope_query_asks_for_descriptions_not_story_points(self):
         out = json.loads(self.run_q("--key", "LV-1").stdout)
-        self.assertEqual(out["points_field"], "customfield_10024")
+        self.assertNotIn("points_field", out)
+        for op in out["operations"]:
+            self.assertIn("description", op["payload"]["fields"])
+            self.assertNotIn("customfield_10024", op["payload"]["fields"])
 
 
 class TestScope(ForecastCase):
     def scoped(self, **over):
         data = inputs(scope_file=str(FIXTURES / "scope_search.json"), initiative="LV-1", epic=None)
-        del data["remaining_points"]
+        del data["remaining_items"]
         data.update(over)
         return self.ok(data)["scope"]
 
@@ -520,55 +520,73 @@ class TestScope(ForecastCase):
                 self.assertEqual(r.returncode, 2)
                 self.assertIn("epic_order must be a list", r.stderr)
 
-    def test_remaining_is_sum_of_open_leaf_points(self):
-        # LV-10: story 5 (open leaf); done, canceled, unpointed and testing excluded.
-        # LV-11: parent 13 is not a leaf; its sub-task 2 + story 3.
-        rem = {e["epic"]: e["remaining_points"] for e in self.scoped()["epics"]}
-        self.assertEqual(rem, {"LV-12": 2, "LV-10": 5, "LV-11": 5})
+    def test_remaining_is_count_of_open_leaf_tickets(self):
+        # LV-10: LV-101 and LV-105 open; testing, done and canceled do not count.
+        # LV-11: LV-111 is a parent; LV-112 and LV-113 count. LV-12: LV-121.
+        rem = {e["epic"]: e["remaining_items"] for e in self.scoped()["epics"]}
+        self.assertEqual(rem, {"LV-12": 1, "LV-10": 2, "LV-11": 2})
 
-    def test_testing_points_reported_not_in_the_dates(self):
+    def test_testing_tickets_reported_not_in_the_dates(self):
         by = {e["epic"]: e for e in self.scoped()["epics"]}
-        self.assertEqual(by["LV-10"]["not_in_the_dates"], 3)
-        self.assertEqual(by["LV-11"]["not_in_the_dates"], 0)
-        self.assertEqual(self.scoped()["not_in_the_dates"], 3)
+        self.assertEqual(by["LV-10"]["not_in_the_dates_items"], 1)
+        self.assertEqual(by["LV-11"]["not_in_the_dates_items"], 0)
+        self.assertEqual(self.scoped()["not_in_the_dates_items"], 1)
 
-    def test_unpointed_open_tickets_warned(self):
+    def test_unpointed_open_tickets_are_counted(self):
         s = self.scoped()
-        self.assertTrue(any("LV-105" in w for w in s["warnings"]))
-        self.assertFalse(any("LV-104" in w for w in s["warnings"]))
+        self.assertFalse(any("LV-105" in w for w in s["warnings"]))
+        self.assertEqual({e["epic"]: e["remaining_items"] for e in s["epics"]}["LV-10"], 2)
 
     def test_epic_forecast_uses_scope_remaining_when_not_given(self):
         data = inputs(scope_file=str(FIXTURES / "scope_search.json"), epic="LV-10", seed=3)
-        del data["remaining_points"]
+        del data["remaining_items"]
         out = self.ok(data)
-        self.assertEqual(out["inputs"]["remaining_points"], 5)
+        self.assertEqual(out["inputs"]["remaining_items"], 2)
 
-    def test_pace_and_scope_read_the_same_non_default_field(self):
-        other = "customfield_10099"
-        raw = (FIXTURES / "scope_search.json").read_text().replace("customfield_10024", other)
-        (self.dir / "scope.json").write_text(raw)
+    def test_item_counts_ignore_the_points_field(self):
         (self.dir / "raw.json").write_text(json.dumps({"issues": [
-            issue("A-1", 7, [("2026-10-06", "In Progress", "Done")], pts_field=other)]}))
-        data = inputs(scope_file="scope.json", initiative="LV-1", epic=None, points_field=other, as_of=PACE_AS_OF,
-                      jira_results_file="raw.json")
-        del data["remaining_points"], data["history"]
+            issue("A-1", 7, [("2026-10-06", "In Progress", "Done")])]}))
+        data = inputs(scope_file=str(FIXTURES / "scope_search.json"), initiative="LV-1", epic=None,
+                      as_of=PACE_AS_OF, jira_results_file="raw.json")
+        del data["remaining_items"], data["history"]
         out = self.ok(data)
-        self.assertEqual(out["inputs"]["points_field"], other)
-        self.assertEqual(out["scope"]["points_field"], other)
-        self.assertEqual(sum(w["points"] for w in out["history"]), 7)
-        self.assertEqual({r["epic"]: r["remaining_points"] for r in out["chain"]}, {"LV-12": 2, "LV-10": 5, "LV-11": 5})
-        self.assertFalse(any("every" in w for w in out["scope"]["warnings"]))
+        self.assertNotIn("points_field", out["inputs"])
+        self.assertNotIn("points_field", out["scope"])
+        self.assertEqual(sum(w["points"] for w in out["history"]), 1)
+        self.assertEqual({r["epic"]: r["remaining_items"] for r in out["chain"]}, {"LV-12": 1, "LV-10": 2, "LV-11": 2})
 
-    def test_scope_states_the_default_field(self):
-        self.assertEqual(self.scoped()["points_field"], "customfield_10024")
+    def test_scope_does_not_name_a_points_field(self):
+        self.assertNotIn("points_field", self.scoped())
 
-    def test_wrong_points_field_warns_once_at_field_level(self):
-        s = self.scoped(points_field="customfield_10077")
-        field_level = [w for w in s["warnings"] if "customfield_10077" in w and "every" in w]
-        self.assertEqual(len(field_level), 1, s["warnings"])
+    def test_saved_points_field_is_refused(self):
+        data = inputs(scope_file=str(FIXTURES / "scope_search.json"), epic=None, initiative="LV-1",
+                      points_field="customfield_10077")
+        del data["remaining_items"]
+        r = self.run_cli(data)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("rerun with items", r.stderr)
 
-    def test_populated_field_gets_no_field_level_warning(self):
-        self.assertFalse(any("every" in w for w in self.scoped()["warnings"]))
+    def test_hours_estimate_is_read_from_descriptions(self):
+        raw = json.loads((FIXTURES / "scope_search.json").read_text())
+        for issue in raw["issues"]:
+            if issue["key"] == "LV-10":
+                issue["fields"]["description"] = "Hours estimate\nMin: 4\nLikely: 8\nMax: 20\n"
+            if issue["key"] == "LV-101":
+                issue["fields"]["description"] = "Hours estimate\nMin: 1\nLikely: 2\nMax: 3\n"
+        (self.dir / "hours.json").write_text(json.dumps(raw))
+        row = {e["epic"]: e for e in self.scoped(scope_file=str(self.dir / "hours.json"))["epics"]}["LV-10"]
+        self.assertEqual(row["hours_estimate"], {"min": 4, "likely": 8, "max": 20})
+        self.assertEqual(row["ticket_hours"], [{"ticket": "LV-101", "min": 1, "likely": 2, "max": 3}])
+        self.assertEqual(row["remaining_items"], 2)
+
+    def test_hours_estimate_skips_a_heading_with_no_numbers(self):
+        raw = json.loads((FIXTURES / "scope_search.json").read_text())
+        for issue in raw["issues"]:
+            if issue["key"] == "LV-12":
+                issue["fields"]["description"] = "Hours estimate\n\nHours estimate\nMin: 4\nLikely: 8\nMax: 16\n"
+        (self.dir / "hours.json").write_text(json.dumps(raw))
+        row = {e["epic"]: e for e in self.scoped(scope_file=str(self.dir / "hours.json"))["epics"]}["LV-12"]
+        self.assertEqual(row["hours_estimate"], {"min": 4, "likely": 8, "max": 16})
 
     def test_missing_scope_file_refused(self):
         r = self.run_cli(inputs(scope_file="nope.json"))
@@ -588,29 +606,30 @@ class TestScope(ForecastCase):
 
 def three_epics(a, b, c):
     out = two_epics(a, b)
-    out["issues"] += [two_epics(0, 0)["issues"][0] | {"key": "LV-22"},
-                      {"key": "LV-221", "fields": {"issuetype": {"name": "Story"}, "parent": {"key": "LV-22"}, "subtasks": [],
-                       "customfield_10024": c, "status": {"name": "To Do", "statusCategory": {"key": "new"}}}}]
+    out["issues"] += [two_epics(0, 0)["issues"][0] | {"key": "LV-22"}]
+    out["issues"] += [_story(f"LV-22{i}", "LV-22") for i in range(c)]
     return out
+
+
+def _story(key, parent):
+    return {"key": key, "fields": {"issuetype": {"name": "Story"}, "parent": {"key": parent}, "subtasks": [],
+            "status": {"name": "To Do", "statusCategory": {"key": "new"}}}}
 
 
 def two_epics(a, b):
     def epic(k):
         return {"key": k, "fields": {"issuetype": {"name": "Epic"}, "issuelinks": [], "parent": {"key": "LV-1"},
                 "status": {"name": "To Do", "statusCategory": {"key": "new"}}}}
-    def story(k, parent, pts):
-        return {"key": k, "fields": {"issuetype": {"name": "Story"}, "parent": {"key": parent}, "subtasks": [],
-                "customfield_10024": pts, "status": {"name": "To Do", "statusCategory": {"key": "new"}}}}
-    issues = [epic("LV-20"), epic("LV-21"), story("LV-201", "LV-20", a)]
-    if b:
-        issues.append(story("LV-211", "LV-21", b))
+    issues = [epic("LV-20"), epic("LV-21")]
+    issues += [_story(f"LV-20{i}", "LV-20") for i in range(a)]
+    issues += [_story(f"LV-21{i}", "LV-21") for i in range(b)]
     return {"issues": issues}
 
 
 class TestChain(ForecastCase):
     def chain(self, *extra, **over):
         data = inputs(scope_file=str(FIXTURES / "scope_search.json"), initiative="LV-1", epic=None)
-        del data["remaining_points"]
+        del data["remaining_items"]
         data.update(over)
         return self.ok(data, *extra)
 
@@ -626,22 +645,22 @@ class TestChain(ForecastCase):
         self.assertEqual(out["due_date"], rows[-1]["due_date"])
 
     def test_constant_pace_chain_dates_are_exact(self):
-        # 10 points a week, share 1: LV-12 (2) done wk 1, LV-10 (5) cumulative 7 wk 1, LV-11 (5) cumulative 12 wk 2.
+        # 10 items a week, share 1. The fixture leaves 1, then 2, then 2 items: cumulative 1, 3, 5, all inside week 1.
         hist = [{"week": f"2026-09-{d:02d}", "points": 10} for d in (7, 14, 21)]
         rows = self.chain(history=hist, capacity_share=[1, 1])["chain"]
-        self.assertEqual([r["due_date"] for r in rows], ["2026-11-30", "2026-11-30", "2026-12-07"])
+        self.assertEqual([r["due_date"] for r in rows], ["2026-11-30", "2026-11-30", "2026-11-30"])
 
     def test_chain_percentile_is_from_whole_runs_not_summed(self):
-        # Pace is 0 or 10 with equal odds; three epics of 10 points each need three good weeks.
+        # Pace is 0 or 10 items with equal odds; three epics of 10 tickets each need three good weeks.
         # Worked by hand: one epic's p85 is 3 weeks, the chain's p85 is 8 weeks, summed p85s would be 9.
         hist = [{"week": "2026-09-07", "points": 0}, {"week": "2026-09-14", "points": 10}]
         data = inputs(history=hist, capacity_share=[1, 1], trials=4000, seed=5,
                       scope_file=str(self.dir / "two.json"), initiative="LV-1", epic=None)
-        del data["remaining_points"]
+        del data["remaining_items"]
         (self.dir / "two.json").write_text(json.dumps(three_epics(10, 10, 10)))
         rows = self.ok(data)["chain"]
         single = [self.ok(inputs(history=hist, capacity_share=[1, 1], trials=4000, seed=5,
-                                 remaining_points=10))["due_date"]]
+                                 remaining_items=10))["due_date"]]
         weeks = lambda d: (date.fromisoformat(d) - date(2026, 11, 23)).days // 7
         self.assertEqual(weeks(single[0]), 3)
         self.assertEqual(weeks(rows[2]["due_date"]), 8)
@@ -654,11 +673,28 @@ class TestChain(ForecastCase):
                 self.assertEqual(dates, sorted(dates))
 
     def test_zero_remaining_epic_matches_epic_before(self):
-        (self.dir / "z.json").write_text(json.dumps(two_epics(10, 0)))
+        scope = two_epics(10, 1)
+        for issue in scope["issues"]:
+            if (issue["fields"].get("parent") or {}).get("key") == "LV-21":
+                issue["fields"]["status"] = {"name": "Done", "statusCategory": {"key": "done"}}
+        (self.dir / "z.json").write_text(json.dumps(scope))
         data = inputs(scope_file=str(self.dir / "z.json"), initiative="LV-1", epic=None)
-        del data["remaining_points"]
+        del data["remaining_items"]
         rows = self.ok(data)["chain"]
         self.assertEqual(rows[0]["due_date"], rows[1]["due_date"])
+
+    def test_childless_epic_has_no_date(self):
+        scope = two_epics(2, 0)
+        scope["issues"][1]["fields"]["description"] = "Hours estimate\nMin: 4\nLikely: 8\nMax: 16\n"
+        (self.dir / "bare.json").write_text(json.dumps(scope))
+        data = inputs(scope_file=str(self.dir / "bare.json"), initiative="LV-1", epic=None)
+        del data["remaining_items"]
+        r = self.run_cli(data)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("LV-21 has no child tickets", r.stderr)
+        self.assertIn("Split it into tickets first", r.stderr)
+        self.assertIn("min 4, likely 8, max 16", r.stderr)
+        self.assertEqual(r.stdout, "")
 
     def test_percentiles_flag_selects_levels(self):
         out = self.chain("--percentiles", "50,70,95")
@@ -691,14 +727,14 @@ class TestChain(ForecastCase):
 
     def test_explicit_epic_absent_from_scope_is_refused_not_chained(self):
         data = inputs(scope_file=str(FIXTURES / "scope_search.json"), epic="LV-99", seed=3)
-        del data["remaining_points"]
+        del data["remaining_items"]
         r = self.run_cli(data)
         self.assertEqual(r.returncode, 2)
         self.assertIn("LV-99", r.stderr)
 
     def test_named_epic_stays_a_single_epic_forecast(self):
         data = inputs(scope_file=str(FIXTURES / "scope_search.json"), epic="LV-10", seed=3)
-        del data["remaining_points"]
+        del data["remaining_items"]
         self.assertNotIn("chain", self.ok(data))
 
 
@@ -706,7 +742,7 @@ class TestCalendar(ForecastCase):
     FLAT = [{"week": f"2026-09-{d:02d}", "points": 10} for d in (7, 14, 21)]
 
     def flat(self, **over):
-        return self.ok(inputs(history=self.FLAT, capacity_share=[1, 1], remaining_points=30, **over))
+        return self.ok(inputs(history=self.FLAT, capacity_share=[1, 1], remaining_items=30, **over))
 
     # AC1
     def test_capacity_share_range_is_accepted_and_echoed(self):
@@ -751,7 +787,7 @@ class TestCalendar(ForecastCase):
         self.assertEqual(slow["likely_date"], "2026-12-21")
 
     def test_december_factor_leaves_pre_december_work_alone(self):
-        out = self.ok(inputs(history=self.FLAT, capacity_share=[1, 1], remaining_points=20, december_factor=0.1))
+        out = self.ok(inputs(history=self.FLAT, capacity_share=[1, 1], remaining_items=20, december_factor=0.1))
         self.assertEqual(out["likely_date"], "2026-12-07")
 
     def test_december_factor_must_be_positive_number(self):
@@ -818,7 +854,7 @@ class TestCalendar(ForecastCase):
         data = inputs(scope_file=str(FIXTURES / "scope_search.json"), initiative="LV-1", epic=None,
                       history=self.FLAT, capacity_share=[1, 1], soak_weeks=1,
                       freezes=[{"start": "2026-01-01", "end": "2026-01-02"}])
-        del data["remaining_points"]
+        del data["remaining_items"]
         out = self.ok(data)
         for row in out["chain"]:
             self.assertEqual(row["production"]["likely_date"],
@@ -828,14 +864,14 @@ class TestCalendar(ForecastCase):
 class TestUnit(PaceCase):
     def chain_items(self, *extra, **over):
         data = inputs(scope_file=str(FIXTURES / "scope_search.json"), initiative="LV-1", epic=None)
-        del data["remaining_points"]
+        del data["remaining_items"]
         data.update(over)
         return self.ok(data, "--unit", "items", *extra)
 
-    def test_default_unit_is_points(self):
+    def test_default_unit_is_items(self):
         out = self.ok(inputs())
-        self.assertEqual(out["unit"], "points")
-        self.assertEqual(self.ok(inputs(), "--unit", "points"), out)
+        self.assertEqual(out["unit"], "items")
+        self.assertEqual(self.ok(inputs(), "--unit", "items"), out)
 
     def test_bad_unit_refused(self):
         r = self.run_cli(inputs(), "--unit", "hours")
@@ -849,7 +885,9 @@ class TestUnit(PaceCase):
         self.assertIn("items", out["refresh_trigger"])
 
     def test_items_unit_needs_remaining_items(self):
-        r = self.run_cli(inputs(), "--unit", "items")
+        data = inputs()
+        del data["remaining_items"]
+        r = self.run_cli(data, "--unit", "items")
         self.assertEqual(r.returncode, 2)
         self.assertIn("remaining_items", r.stderr)
 
@@ -874,11 +912,11 @@ class TestUnit(PaceCase):
         r = self.run_cli(self.pace_inputs(issues, remaining_items=4), "--unit", "items")
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_points_pace_unchanged_by_items_code(self):
-        issues = [issue("A-1", 5, [("2026-10-06", "In Progress", "Done")])]
-        weeks, out = self.pace(issues)
-        self.assertEqual(weeks["2026-10-05"], 5)
-        self.assertEqual(out["unit"], "points")
+    def test_points_unit_in_the_file_is_refused(self):
+        r = self.run_cli(inputs(unit="points"))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("rerun with items", r.stderr)
+        self.assertEqual(r.stdout, "")
 
     def test_remaining_is_count_of_open_leaf_tickets(self):
         # LV-10: LV-101 open, LV-105 open unpointed (counts); LV-102 testing, done and canceled do not.
@@ -892,12 +930,13 @@ class TestUnit(PaceCase):
         self.assertFalse(any("LV-105" in w for w in out["scope"]["warnings"]))
         self.assertEqual(out["inputs"]["remaining_items"], 5)
 
-    def test_scope_points_still_default(self):
+    def test_scope_counts_items_by_default(self):
         data = inputs(scope_file=str(FIXTURES / "scope_search.json"), epic=None)
-        del data["remaining_points"]
+        del data["remaining_items"]
         out = self.ok(data)
-        self.assertEqual({r["epic"]: r["remaining_points"] for r in out["chain"]}, {"LV-12": 2, "LV-10": 5, "LV-11": 5})
-        self.assertTrue(any("LV-105" in w for w in out["scope"]["warnings"]))
+        self.assertEqual(out["unit"], "items")
+        self.assertEqual({r["epic"]: r["remaining_items"] for r in out["chain"]}, {"LV-12": 1, "LV-10": 2, "LV-11": 2})
+        self.assertFalse(any("LV-105" in w for w in out["scope"]["warnings"]))
 
     def test_named_epic_in_items(self):
         out = self.chain_items(epic="LV-10", seed=3)
@@ -913,9 +952,11 @@ class TestUnit(PaceCase):
         out = self.ok(inputs(unit="items", remaining_items=3))
         self.assertEqual(out["unit"], "items")
 
-    def test_flag_overrides_inputs_unit(self):
-        out = self.ok(inputs(unit="items"), "--unit", "points")
-        self.assertEqual(out["unit"], "points")
+    def test_points_flag_is_refused(self):
+        r = self.run_cli(inputs(unit="items"), "--unit", "points")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("points", r.stderr)
+        self.assertEqual(r.stdout, "")
 
 
 class TestSprints(ForecastCase):
@@ -937,14 +978,14 @@ class TestSprints(ForecastCase):
         self.assertEqual(sprinted["sprint_cadence"], {"length_weeks": 2, "start": "2026-11-09"})
 
     def test_sprint_number_and_bounds(self):
-        out = self.ok(inputs(remaining_points=1, capacity_share=1, history=[{"week": "2026-10-05", "points": 100}],
+        out = self.ok(inputs(remaining_items=1, capacity_share=1, history=[{"week": "2026-10-05", "points": 100}],
                              **self.CADENCE))
         # Finishes in one week: 2026-11-30, sprint 2 runs 2026-11-23 to 2026-12-06.
         self.assertEqual(out["likely_date"], "2026-11-30")
         self.assertEqual(out["likely_sprint"], {"number": 2, "start": "2026-11-23", "end": "2026-12-06"})
 
     def test_chain_rows_carry_sprints(self):
-        out = self.ok({k: v for k, v in inputs().items() if k not in ("epic", "remaining_points")}
+        out = self.ok({k: v for k, v in inputs().items() if k not in ("epic", "remaining_items")}
                       | {"scope_file": str(Path(__file__).parent / "fixtures" / "scope_search.json"),
                          "initiative": "LV-1", **self.CADENCE})
         self.assertTrue(out["chain"])

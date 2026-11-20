@@ -15,7 +15,7 @@ FORECASTER = Path(__file__).resolve().parents[1] / "forecaster.py"
 
 COMPLETE = {
     "epic": "LV-1",
-    "remaining_points": 40,
+    "remaining_items": 40,
     "start_date": "2026-11-23",
     "history": [{"week": "2026-09-07", "points": 5}],
     "saved_on": "2026-11-18",
@@ -70,12 +70,11 @@ class TestCheck(InputsCase):
         self.assertNotIn("scope", self.keys(self.check()))
 
     def test_scope_file_satisfies_remaining(self):
-        data = {k: v for k, v in COMPLETE.items() if k != "remaining_points"}
+        data = {k: v for k, v in COMPLETE.items() if k != "remaining_items"}
         self.write({**data, "scope_file": "scope.json"})
         self.assertEqual(self.check()["missing"], [])
 
-    def test_items_unit_needs_remaining_items(self):
-        self.write({**COMPLETE, "unit": "items"})
+    def test_remaining_question_counts_tickets(self):
         item = [m for m in self.check()["missing"] if m["key"] == "remaining"]
         self.assertEqual(len(item), 1)
         self.assertIn("tickets", item[0]["question"])
@@ -166,9 +165,9 @@ class TestSet(InputsCase):
         self.assertEqual(data["saved_on"], date.today().isoformat())
 
     def test_values_parse_as_json_else_string(self):
-        self.set("remaining_points=40", "capacity_share=[0.5, 0.7]", "assignee=ian.handley", "seed=7")
+        self.set("remaining_items=40", "capacity_share=[0.5, 0.7]", "assignee=ian.handley", "seed=7")
         data = self.read()
-        self.assertEqual(data["remaining_points"], 40)
+        self.assertEqual(data["remaining_items"], 40)
         self.assertEqual(data["capacity_share"], [0.5, 0.7])
         self.assertEqual(data["assignee"], "ian.handley")
         self.assertEqual(data["seed"], 7)
@@ -203,19 +202,19 @@ class TestSet(InputsCase):
         self.write({**COMPLETE, "scope_file": "s.json"})
         self.set("epic=LV-1")
         data = self.read()
-        self.assertEqual(data["remaining_points"], 40)
+        self.assertEqual(data["remaining_items"], 40)
         self.assertEqual(data["scope_file"], "s.json")
 
     def test_first_key_does_not_drop_hand_edited_remaining(self):
-        self.write({"remaining_points": 9})
+        self.write({"remaining_items": 9})
         self.set("epic=LV-1")
-        self.assertEqual(self.read()["remaining_points"], 9)
+        self.assertEqual(self.read()["remaining_items"], 9)
 
     def test_values_given_in_the_same_call_survive_the_reset(self):
         self.write({**COMPLETE, "scope_file": "old.json"})
-        self.set("epic=LV-2", "scope_file=new.json", "remaining_points=7")
+        self.set("epic=LV-2", "scope_file=new.json", "remaining_items=7")
         data = self.read()
-        self.assertEqual((data["scope_file"], data["remaining_points"]), ("new.json", 7))
+        self.assertEqual((data["scope_file"], data["remaining_items"]), ("new.json", 7))
 
     def test_changing_the_initiative_resets_scope_and_clears_the_epic(self):
         self.write({**COMPLETE, "initiative": "LV-1", "scope_file": "s.json"})
@@ -223,7 +222,7 @@ class TestSet(InputsCase):
         data = self.read()
         self.assertNotIn("scope_file", data)
         self.assertNotIn("epic", data)
-        self.assertNotIn("remaining_points", data)
+        self.assertNotIn("remaining_items", data)
 
     def test_skill_md_maps_every_check_key_to_a_set_name(self):
         text = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text()
@@ -236,7 +235,7 @@ class TestSet(InputsCase):
         self.assertFalse(out["complete"])
 
     def test_set_until_complete_then_check_asks_nothing(self):
-        self.set("epic=LV-1", "remaining_points=40", "start_date=2026-11-23", "assignee=ian")
+        self.set("epic=LV-1", "remaining_items=40", "start_date=2026-11-23", "assignee=ian")
         self.set('history=[{"week": "2026-09-07", "points": 5}]')
         self.assertEqual(self.check(), {"complete": True, "missing": []})
 
@@ -268,7 +267,7 @@ class TestSet(InputsCase):
         self.assertNotIn("as_of", self.read())
 
     def test_saved_file_feeds_forecast(self):
-        self.set("epic=LV-1", "remaining_points=20", "start_date=2026-11-23", "seed=1", "trials=500",
+        self.set("epic=LV-1", "remaining_items=20", "start_date=2026-11-23", "seed=1", "trials=500",
                  'history=[{"week": "2026-09-07", "points": 5}, {"week": "2026-09-14", "points": 7}]')
         proc = subprocess.run([sys.executable, str(FORECASTER), "forecast", "--inputs", str(self.path)],
                               capture_output=True, text=True)
