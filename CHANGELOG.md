@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/ihandley/skills/compare/ihandley-skills-v0.11.0...ihandley-skills-v0.11.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **ticketer:** send a markdown table to Jira as an HTML table ([#167](https://github.com/ihandley/skills/issues/167)) ([74e5b4e](https://github.com/ihandley/skills/commit/74e5b4e58c2d77fb3c2e5fa1c62db34db1b0975e))
+
 ## [0.11.0](https://github.com/ihandley/skills/compare/ihandley-skills-v0.10.0...ihandley-skills-v0.11.0) (2026-11-20)
 
 
