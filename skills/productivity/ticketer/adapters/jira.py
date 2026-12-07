@@ -296,8 +296,30 @@ def _render_list(kind, lines):
     return '<ol start="1">%s</ol>' % items if tag == "ol" else "<ul>%s</ul>" % items
 
 
+_TABLE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def _cells(line):
+    """The cells of one table row. A pipe written as `\\|` stays inside its cell."""
+    row = line.strip()
+    row = row[1:] if row.startswith("|") else row
+    row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
+    return [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", row)]
+
+
+def _is_table_start(lines, i):
+    return "|" in lines[i] and i + 1 < len(lines) and "|" in lines[i + 1] and bool(_TABLE_SEPARATOR.match(lines[i + 1]))
+
+
+def _render_table(rows):
+    head, body = _cells(rows[0]), rows[2:]
+    th = "".join("<th>%s</th>" % _inline(c) for c in head)
+    tr = "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % _inline(c) for c in _cells(r)) for r in body)
+    return "<table><thead><tr>%s</tr></thead><tbody>%s</tbody></table>" % (th, tr)
+
+
 def md_to_html(text):
-    """Convert the markdown subset tickets use (headings, lists, task items, fences, inline code) to Jira HTML."""
+    """Convert the markdown subset tickets use (headings, lists, task items, tables, fences, inline code) to Jira HTML."""
     blocks, para, lines, i = [], [], text.splitlines(), 0
 
     def flush():
@@ -323,6 +345,15 @@ def md_to_html(text):
             level = len(m.group(1))
             blocks.append("<h%d>%s</h%d>" % (level, _inline(m.group(2)), level))
             i += 1
+            continue
+        if _is_table_start(lines, i):
+            flush()
+            rows = [line, lines[i + 1]]
+            i += 2
+            while i < len(lines) and "|" in lines[i] and lines[i].strip():
+                rows.append(lines[i])
+                i += 1
+            blocks.append(_render_table(rows))
             continue
         kind = _list_kind(line)
         if kind:
