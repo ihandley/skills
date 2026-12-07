@@ -1191,6 +1191,44 @@ class JiraBodyTests(unittest.TestCase):
         self.assertIn("<ul><li>one</li><li>two</li></ul>", text)
         self.assertIn("<pre><code>&lt;x&gt;</code></pre>", text)
 
+    TABLE = (
+        "| Finding ID | Match ID | Location |\n"
+        "| --- | --- | --- |\n"
+        "| 1 | abc | [a.js:7](https://github.com/o/r/blob/x/a.js#L7) |\n"
+        "| 2 | - | b.js:9 |\n"
+    )
+
+    def test_a_table_becomes_an_html_table_with_a_header_row(self):
+        text, fmt = self.jira._body("## Findings\n" + self.TABLE + "\n- [ ] AC1: go\n")
+        self.assertEqual(fmt, "html")
+        self.assertIn(
+            "<table><thead><tr><th>Finding ID</th><th>Match ID</th><th>Location</th></tr></thead><tbody>"
+            '<tr><td>1</td><td>abc</td><td><a href="https://github.com/o/r/blob/x/a.js#L7">a.js:7</a></td></tr>'
+            "<tr><td>2</td><td>-</td><td>b.js:9</td></tr></tbody></table>",
+            text,
+        )
+        self.assertNotIn("| ---", text)
+
+    def test_text_around_a_table_is_kept_and_the_table_is_not_part_of_a_paragraph(self):
+        text, _ = self.jira._body("before\n\n" + self.TABLE + "\nafter\n\n- [ ] AC1: go\n")
+        self.assertIn("<p>before</p><table>", text)
+        self.assertIn("</table><p>after</p>", text)
+
+    def test_a_table_cell_escapes_html_and_keeps_an_escaped_pipe(self):
+        body = "| A | B |\n| --- | --- |\n| <b> & c | web/a\\|b.js:7 |\n\n- [ ] AC1: go\n"
+        text, _ = self.jira._body(body)
+        self.assertIn("<td>&lt;b&gt; &amp; c</td><td>web/a|b.js:7</td>", text)
+
+    def test_a_table_inside_a_fence_stays_code(self):
+        text, _ = self.jira._body("```\n" + self.TABLE + "```\n- [ ] AC1: go\n")
+        self.assertIn("<pre><code>| Finding ID", text)
+        self.assertNotIn("<table>", text)
+
+    def test_pipes_without_a_separator_row_stay_a_paragraph(self):
+        text, _ = self.jira._body("a | b\nc | d\n\n- [ ] AC1: go\n")
+        self.assertNotIn("<table>", text)
+        self.assertIn("<p>a | b<br>c | d</p>", text)
+
     def test_description_without_task_items_stays_markdown(self):
         self.assertEqual(self.jira._body("## Context\nplain\n"), ("## Context\nplain\n", "markdown"))
 
