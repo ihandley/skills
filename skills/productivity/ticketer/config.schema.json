@@ -40,6 +40,43 @@
     "metadata_max_age_hours": { "type": "number", "exclusiveMinimum": 0 },
     "draft_max_age_hours": { "type": "number", "exclusiveMinimum": 0 },
     "defaults": { "type": "object" },
-    "extra": { "type": "object" }
+    "extra": { "type": "object" },
+    "profile": {
+      "type": "object",
+      "description": "Who the team is: team, qa_assignee, project_manager, product_domain, tech_domain (Jira only).",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "sprint": {
+      "type": "object",
+      "description": "Create-only sprint assignment (Jira only). The draft says sprint = current or backlog.",
+      "additionalProperties": false,
+      "required": ["board_id", "name_prefix", "field"],
+      "properties": {
+        "board_id": { "type": "integer", "minimum": 1 },
+        "name_prefix": { "type": "string", "minLength": 1 },
+        "field": { "type": "string", "pattern": "^customfield_[0-9]+$" },
+        "issue_types": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "description": "Title rules (Jira only). pattern must match the whole summary.",
+      "additionalProperties": false,
+      "properties": {
+        "pattern": { "type": "string", "minLength": 1 },
+        "max_length": { "type": "integer", "minimum": 1 },
+        "guide": { "type": "string" },
+        "exempt_types": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "epics": {
+      "type": "object",
+      "description": "Parent candidate lists (Jira only). cache_hours covers the team's Epics; roadmap_cache_hours covers Projects and Initiatives.",
+      "additionalProperties": false,
+      "properties": {
+        "cache_hours": { "type": "number", "exclusiveMinimum": 0 },
+        "roadmap_cache_hours": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    }
   }
 }

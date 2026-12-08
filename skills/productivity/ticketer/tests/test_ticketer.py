@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -556,7 +558,8 @@ class VerifyTests(Base):
         i = drafted["id"]
         self.run_cli("submit", "--draft", i, "--confirm", i)
         bad = {"key": "PROJ-10", "fields": {"summary": "Send reset email", "issuetype": {"name": "Task"},
-               "labels": ["auth-flow"], "components": [], "description": "x"}}
+               "labels": ["auth-flow"], "components": [], "description": "x",
+               "customfield_10001": {"id": "team-1"}}}
         code, data, _ = self.run_cli("verify", "--draft", i, "--result", "-", stdin=bad)
         self.assertEqual(code, 2)
         self.assertEqual([m["field"] for m in data["mismatches"]], ["components"])
@@ -1195,5 +1198,398 @@ class JiraBodyTests(unittest.TestCase):
         self.assertEqual(self.jira._body("## Context\nplain\n"), ("## Context\nplain\n", "markdown"))
 
 
+PROFILE_TOML = """
+tracker = "jira"
+required = ["summary", "description", "issue_type", "labels", "customfield_10001", "customfield_10741"]
+required_for = { "Sub-task" = ["summary", "description", "issue_type"] }
+forbid_empty = []
+[defaults]
+cloud_id = "acme.atlassian.net"
+project_key = "PROJ"
+[profile]
+team = "team-uuid"
+qa_assignee = "qa-account"
+project_manager = "pm-account"
+product_domain = "Edge Experiences"
+tech_domain = "Edge Cloud Platform (ECP)"
+[sprint]
+board_id = 448
+name_prefix = "ECP - "
+field = "customfield_10021"
+issue_types = ["Story", "Task", "Bug"]
+[summary]
+pattern = '\\s*[^|\\s][^|]*\\|\\s*[^|\\s][^|]*(\\|\\s*[^|\\s][^|]*)?'
+max_length = 120
+guide = "Area | Subarea | Description, or service | Description."
+exempt_types = ["Sub-task"]
+"""
+SPRINTS_RAW = {"values": [
+    {"id": 12598, "name": "ECP - 2026S25", "state": "active"},
+    {"id": 12601, "name": "Backend - AdminX 26Q4S26", "state": "active"},
+    {"id": 12500, "name": "ECP - 2026S24", "state": "closed"},
+]}
+
+
+class ProfileSprintSummaryBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.write_config(PROFILE_TOML)
+
+    def payload(self, **over):
+        base = {"summary": "BE | auth | Send reset email", "description": TASK_BODY, "issue_type": "Task",
+                "labels": ["auth-flow"], "sprint": "backlog"}
+        base.update(over)
+        return base
+
+    def store_sprints(self, raw=SPRINTS_RAW):
+        return self.run_cli("metadata", "store", "--tracker", "jira", "--scope", "PROJ",
+                            "--kind", "sprint", "--input", "-", stdin=raw)
+
+
+class ProfileTests(ProfileSprintSummaryBase):
+    def test_profile_fills_create_and_team_is_set_by_a_follow_up_edit(self):
+        _, drafted, _ = self.draft(self.payload())
+        i = drafted["id"]
+        code, data, _ = self.run_cli("submit", "--draft", i, "--confirm", i)
+        self.assertEqual(code, 0, data)
+        extra = data["descriptor"]["payload"]["additional_fields"]
+        self.assertNotIn("customfield_10001", extra)
+        self.assertEqual(extra["customfield_10741"], [{"accountId": "qa-account"}])
+        self.assertEqual(extra["customfield_10940"], {"accountId": "pm-account"})
+        self.assertEqual(extra["customfield_12409"], {"value": "Edge Experiences"})
+        follow = data["follow_up"][0]
+        self.assertEqual(follow["operation"], "jira.edit_issue")
+        self.assertEqual(follow["payload"]["fields"], {"customfield_10001": "team-uuid"})
+        self.assertIn("customfield_10001", data["readback"]["payload"]["fields"])
+
+    def test_subtask_never_gets_team(self):
+        _, drafted, _ = self.draft({"summary": "BE | auth | Do the thing", "description": "One sentence.",
+                                    "issue_type": "Sub-task", "parent": "PROJ-1"})
+        i = drafted["id"]
+        code, data, _ = self.run_cli("submit", "--draft", i, "--confirm", i)
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["follow_up"], [])
+        self.assertNotIn("customfield_10001", data["descriptor"]["payload"].get("additional_fields", {}))
+
+    def test_placeholder_and_unknown_profile_keys_are_config_errors(self):
+        self.write_config(PROFILE_TOML.replace('team = "team-uuid"', 'team = "REPLACE_ME"'))
+        code, data, _ = self.draft(self.payload())
+        self.assertEqual(code, 4)
+        self.assertTrue(any(e["code"] == "placeholder" for e in data["errors"]))
+        self.write_config(PROFILE_TOML.replace('tech_domain = ', 'tech_stack = '))
+        code, data, _ = self.draft(self.payload())
+        self.assertEqual(code, 4)
+        self.assertTrue(any(e["code"] == "bad_profile_key" for e in data["errors"]))
+
+    def test_profile_is_not_applied_to_an_update(self):
+        code, data, _ = self.draft({"operation": "update", "key": "PROJ-5", "labels": ["auth-flow"]})
+        self.assertEqual(code, 0, data)
+        self.assertNotIn("fields", record_draft(self, data["id"]))
+
+    def test_context_reports_missing_profile_keys(self):
+        self.write_config(PROFILE_TOML.replace('qa_assignee = "qa-account"\n', ""))
+        code, data, _ = self.run_cli("context", "--issue-type", "Task")
+        self.assertEqual(code, 0)
+        self.assertEqual(data["profile_missing"], ["qa_assignee"])
+        self.assertEqual(data["profile"]["team"], "team-uuid")
+
+
+def record_draft(test, draft_id):
+    return json.loads((Path(test.env["TICKETER_CACHE"]) / "drafts" / (draft_id + ".json")).read_text())["draft"]
+
+
+class SprintTests(ProfileSprintSummaryBase):
+    def test_eligible_type_must_say_current_or_backlog(self):
+        code, data, _ = self.draft(self.payload(sprint=None))
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["code"] == "required_missing" and e["field"] == "sprint" for e in data["errors"]))
+
+    def test_type_outside_the_sprint_list_needs_no_answer(self):
+        code, data, _ = self.draft({"summary": "BE | auth | Plan the rollout", "description": "One sentence.",
+                                    "issue_type": "Epic", "project_key": "PROJ", "sprint": None})
+        self.assertFalse(any(e.get("field") == "sprint" for e in data.get("errors", [])))
+
+    def test_backlog_sends_no_sprint(self):
+        _, drafted, _ = self.draft(self.payload())
+        i = drafted["id"]
+        code, data, _ = self.run_cli("submit", "--draft", i, "--confirm", i)
+        self.assertEqual(code, 0, data)
+        self.assertNotIn("customfield_10021", data["descriptor"]["payload"]["additional_fields"])
+
+    def test_current_needs_the_sprint_list_then_resolves_by_prefix(self):
+        code, data, _ = self.draft(self.payload(sprint="current"))
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["code"] == "sprint_unknown" for e in data["errors"]))
+        need = [n for n in data["needs"] if n["kind"] == "sprint"][0]
+        self.assertEqual(need["operation"], "jira.list_board_sprints")
+        self.assertEqual(need["payload"]["boardId"], 448)
+        self.assertEqual(need["payload"]["state"], "active")
+        code, data, _ = self.store_sprints()
+        self.assertEqual(code, 0, data)
+        code, drafted, _ = self.draft(self.payload(sprint="current"))
+        self.assertEqual(code, 0, drafted)
+        self.assertIn("ECP - 2026S25", drafted["render"])
+        i = drafted["id"]
+        code, data, _ = self.run_cli("submit", "--draft", i, "--confirm", i)
+        self.assertEqual(data["descriptor"]["payload"]["additional_fields"]["customfield_10021"], 12598)
+
+    def test_two_matching_active_sprints_are_ambiguous(self):
+        self.store_sprints({"values": [{"id": 1, "name": "ECP - A", "state": "active"},
+                                       {"id": 2, "name": "ECP - B", "state": "active"}]})
+        code, data, _ = self.draft(self.payload(sprint="current"))
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["code"] == "sprint_ambiguous" for e in data["errors"]))
+
+    def test_no_matching_active_sprint_is_refused(self):
+        self.store_sprints({"values": [{"id": 3, "name": "Other team", "state": "active"}]})
+        code, data, _ = self.draft(self.payload(sprint="current"))
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["code"] == "sprint_not_found" for e in data["errors"]))
+
+    def test_sprint_is_refused_on_update_and_unknown_values_are_refused(self):
+        code, data, _ = self.draft({"operation": "update", "key": "PROJ-5", "sprint": "current"})
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["code"] == "bad_value" for e in data["errors"]))
+        code, data, _ = self.draft(self.payload(sprint="someday"))
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["code"] == "bad_value" for e in data["errors"]))
+
+    def test_bad_sprint_config_is_a_config_error(self):
+        self.write_config(PROFILE_TOML.replace('field = "customfield_10021"', 'field = "sprint"'))
+        code, data, _ = self.draft(self.payload())
+        self.assertEqual(code, 4)
+        self.assertTrue(any(e["field"] == "field" for e in data["errors"]))
+
+    def test_context_asks_for_the_sprint_list_only_for_eligible_types(self):
+        code, data, _ = self.run_cli("context", "--issue-type", "Epic")
+        self.assertFalse(data["sprint"]["eligible"])
+        self.assertFalse(any(n["kind"] == "sprint" for n in data["needs"]))
+
+    def test_storing_sprints_does_not_hide_the_project_metadata_needs(self):
+        self.store_sprints()
+        code, data, _ = self.draft(self.payload())
+        self.assertEqual(code, 0, data)
+        self.assertTrue(any(n["kind"] == "issue-types" for n in data["needs"]))
+
+    def test_context_shows_the_resolved_sprint_once_cached(self):
+        code, data, _ = self.run_cli("context", "--issue-type", "Story")
+        self.assertFalse(data["sprint"]["cached"])
+        self.assertEqual(data["sprint"]["current"], None)
+        self.assertTrue(any(n["kind"] == "sprint" for n in data["needs"]))
+        self.store_sprints()
+        code, data, _ = self.run_cli("context", "--issue-type", "Story")
+        self.assertTrue(data["sprint"]["eligible"])
+        self.assertEqual(data["sprint"]["current"], {"id": 12598, "name": "ECP - 2026S25"})
+
+
+class TitleTests(ProfileSprintSummaryBase):
+    def test_title_must_have_two_or_three_pipe_segments(self):
+        for bad in ["Send reset email", "BE | ", "BE | | Send"]:
+            with self.subTest(summary=bad):
+                code, data, _ = self.draft(self.payload(summary=bad))
+                self.assertEqual(code, 2)
+                self.assertTrue(any(e["code"] == "summary_format" for e in data["errors"]))
+
+    def test_two_and_three_segment_titles_pass(self):
+        for good in ["liveunit-service | Spike: evaluate oxlint", "BE | Mediator | MQTT reconnect loop"]:
+            with self.subTest(summary=good):
+                code, data, _ = self.draft(self.payload(summary=good))
+                self.assertEqual(code, 0, data)
+
+    def test_length_limit_and_exempt_types(self):
+        code, data, _ = self.draft(self.payload(summary="BE | x | " + "y" * 120))
+        self.assertTrue(any(e["code"] == "summary_too_long" for e in data["errors"]))
+        code, data, _ = self.draft({"summary": "no pipes here", "description": "One sentence.",
+                                    "issue_type": "Sub-task", "parent": "PROJ-1"})
+        self.assertFalse(any(e.get("code") == "summary_format" for e in data.get("errors", [])))
+
+    def test_bad_regex_is_a_config_error(self):
+        self.write_config(re.sub(r"pattern = .*", "pattern = '['", PROFILE_TOML))
+        code, data, _ = self.draft(self.payload())
+        self.assertEqual(code, 4)
+        self.assertTrue(any(e["field"] == "pattern" for e in data["errors"]))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+CANDIDATE_TOML = PROFILE_TOML + """
+[parent_ladder]
+Story = ["Epic"]
+Task = ["Epic"]
+Bug = ["Epic"]
+Epic = ["Project", "Initiative"]
+[parent_project]
+Epic = ["PROJ"]
+Project = ["LPP"]
+Initiative = ["LPP"]
+"""
+
+
+def search_page(issues, last=True, token=None):
+    page = {"issues": issues, "isLast": last}
+    if token:
+        page["nextPageToken"] = token
+    return page
+
+
+class CandidateTests(ProfileSprintSummaryBase):
+    def setUp(self):
+        super().setUp()
+        self.write_config(CANDIDATE_TOML)
+
+    def store(self, kind, raw, scope="PROJ", *extra):
+        return self.run_cli("metadata", "store", "--tracker", "jira", "--scope", scope, "--kind", kind,
+                            *extra, "--input", "-", stdin=raw)
+
+    def candidates(self, kind="epic", *extra):
+        return self.run_cli("candidates", "--kind", kind, *extra)
+
+    def cache_file(self, scope, kind):
+        suffix = {"epic": "--epics", "roadmap": "--roadmap"}[kind]
+        return Path(self.env["TICKETER_CACHE"]) / "metadata" / ("jira-%s%s.json" % (scope, suffix))
+
+    def test_without_a_cache_candidates_asks_for_the_team_epic_read(self):
+        code, data, _ = self.candidates("epic", "--query", "reset")
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["source"], "tracker")
+        need = data["needs"][0]
+        self.assertEqual(need["operation"], "jira.search_issues")
+        self.assertIn('cf[10001] = "team-uuid"', need["payload"]["jql"])
+        self.assertIn("issuetype = Epic", need["payload"]["jql"])
+        self.assertIn("statusCategory != Done", need["payload"]["jql"])
+        self.assertIn("--kind epic", need["then"])
+        self.assertIn("--config", need["then"])
+
+    def test_cached_epics_are_ranked_by_summary_overlap(self):
+        self.store("epic", search_page([
+            parent_issue("PROJ-1", "Epic", "Auth reset email flow"),
+            parent_issue("PROJ-2", "Epic", "Billing invoices"),
+            parent_issue("PROJ-3", "Epic", "Reset password screen"),
+        ]))
+        code, data, _ = self.candidates("epic", "--query", "reset email")
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["source"], "cache")
+        self.assertEqual([row["key"] for row in data["shown"]], ["PROJ-1", "PROJ-3", "PROJ-2"])
+        self.assertEqual(data["matches"], 2)
+        self.assertEqual(data["total"], 3)
+        self.assertEqual(data["needs"], [])
+
+    def test_candidates_respect_the_limit_and_say_more_exists(self):
+        self.store("epic", search_page([parent_issue("PROJ-%d" % n, "Epic", "Thing %d" % n) for n in range(1, 4)]))
+        code, data, _ = self.candidates("epic", "--limit", "2")
+        self.assertEqual(len(data["shown"]), 2)
+        self.assertTrue(data["more"])
+
+    def test_pages_are_stored_together_and_the_list_is_complete_on_the_last(self):
+        code, first, _ = self.store("epic", search_page([parent_issue("PROJ-1", "Epic", "One")], last=False,
+                                                       token="tok-2"))
+        self.assertEqual(code, 0, first)
+        self.assertTrue(first["more"])
+        self.assertEqual(first["next"]["payload"]["nextPageToken"], "tok-2")
+        self.assertIn("--page next", first["next"]["then"])
+        partial = json.loads(self.cache_file("PROJ", "epic").read_text())
+        self.assertNotIn("issues", partial)
+        self.assertNotIn("fetched_at", partial)
+        code, data, _ = self.candidates("epic")
+        self.assertEqual(data["source"], "tracker")
+
+        code, second, _ = self.store("epic", search_page([parent_issue("PROJ-2", "Epic", "Two")]), "PROJ",
+                                     "--page", "next")
+        self.assertEqual(code, 0, second)
+        self.assertNotIn("more", second)
+        code, data, _ = self.candidates("epic", "--query", "two")
+        self.assertEqual(data["source"], "cache")
+        self.assertEqual([row["key"] for row in data["shown"]], ["PROJ-2", "PROJ-1"])
+
+    def test_a_next_page_without_a_first_page_is_refused(self):
+        code, data, _ = self.store("epic", search_page([parent_issue("PROJ-2", "Epic", "Two")]), "PROJ",
+                                   "--page", "next")
+        self.assertEqual(code, 2)
+        self.assertIn("first page", json.dumps(data))
+
+    def test_an_expired_cache_asks_for_a_fresh_read(self):
+        self.store("epic", search_page([parent_issue("PROJ-1", "Epic", "One")]))
+        path = self.cache_file("PROJ", "epic")
+        data = json.loads(path.read_text())
+        data["fetched_at"] = time.time() - 5 * 3600
+        path.write_text(json.dumps(data))
+        code, out, _ = self.candidates("epic")
+        self.assertEqual(out["source"], "tracker")
+
+    def test_refresh_reads_the_tracker_even_with_a_fresh_cache(self):
+        self.store("epic", search_page([parent_issue("PROJ-1", "Epic", "One")]))
+        code, out, _ = self.candidates("epic", "--refresh")
+        self.assertEqual(out["source"], "tracker")
+        self.assertEqual(len(out["needs"]), 1)
+
+    def test_a_cache_built_for_another_team_is_not_used(self):
+        self.store("epic", search_page([parent_issue("PROJ-1", "Epic", "One")]))
+        self.write_config(CANDIDATE_TOML.replace('team = "team-uuid"', 'team = "other-team"'))
+        code, out, _ = self.candidates("epic")
+        self.assertEqual(out["source"], "tracker")
+
+    def test_roadmap_items_come_from_their_own_cache(self):
+        code, out, _ = self.candidates("roadmap")
+        self.assertIn("LPP", out["needs"][0]["payload"]["jql"])
+        self.assertIn("issuetype in (Project, Initiative)", out["needs"][0]["payload"]["jql"])
+        self.store("roadmap", search_page([parent_issue("LPP-5", "Project", "Edge rollout")]))
+        code, out, _ = self.candidates("roadmap", "--query", "rollout")
+        self.assertEqual(out["source"], "cache")
+        self.assertEqual(out["shown"][0]["key"], "LPP-5")
+
+    def test_story_accepts_a_cached_team_epic_without_a_parent_read(self):
+        self.store("epic", search_page([parent_issue("PROJ-1", "Epic", "Reset email")]))
+        code, data, _ = self.draft({"summary": "BE | auth | Send reset email", "description": TASK_BODY,
+                                    "issue_type": "Story", "labels": ["auth-flow"], "sprint": "backlog",
+                                    "parent": "PROJ-1"})
+        self.assertEqual(code, 0, data)
+        self.assertIn("parent: PROJ-1 | Epic | Reset email | In Progress", data["render"])
+
+    def test_story_parent_outside_the_cache_still_needs_a_read(self):
+        self.store("epic", search_page([parent_issue("PROJ-1", "Epic", "Reset email")]))
+        code, data, _ = self.draft({"summary": "BE | auth | Send reset email", "description": TASK_BODY,
+                                    "issue_type": "Story", "labels": ["auth-flow"], "sprint": "backlog",
+                                    "parent": "PROJ-99"})
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["code"] == "parent_unread" for e in data["errors"]))
+
+    def test_waiver_lets_a_ladder_type_go_without_a_parent(self):
+        code, data, _ = self.draft({"summary": "BE | auth | Send reset email", "description": TASK_BODY,
+                                    "issue_type": "Task", "labels": ["auth-flow"], "sprint": "backlog",
+                                    "parent_waiver": "No epic exists for the reset flow yet"})
+        self.assertEqual(code, 0, data)
+        self.assertIn("parent: none (waiver: No epic exists for the reset flow yet)", data["render"])
+
+    def test_waiver_with_a_parent_is_refused(self):
+        self.store("epic", search_page([parent_issue("PROJ-1", "Epic", "Reset email")]))
+        code, data, _ = self.draft({"summary": "BE | auth | Send reset email", "description": TASK_BODY,
+                                    "issue_type": "Task", "labels": ["auth-flow"], "sprint": "backlog",
+                                    "parent": "PROJ-1", "parent_waiver": "none"})
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["code"] == "bad_value" and e["field"] == "parent_waiver" for e in data["errors"]))
+
+    def test_waiver_on_a_type_off_the_ladder_is_refused(self):
+        code, data, _ = self.draft({"summary": "BE | auth | Odd thing", "description": TASK_BODY,
+                                    "issue_type": "Feature", "labels": ["auth-flow"],
+                                    "parent_waiver": "no epic"})
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["code"] == "bad_value" and e["field"] == "parent_waiver" for e in data["errors"]))
+
+    def test_waiver_is_refused_on_update(self):
+        code, data, _ = self.draft({"operation": "update", "key": "PROJ-5", "issue_type": "Task",
+                                    "parent_waiver": "no epic"})
+        self.assertEqual(code, 2)
+        self.assertTrue(any(e["field"] == "parent_waiver" for e in data["errors"]))
+
+    def test_epic_under_a_cached_roadmap_project_is_accepted(self):
+        self.store("roadmap", search_page([parent_issue("LPP-5", "Project", "Edge rollout")]))
+        code, data, _ = self.draft({"summary": "BE | auth | Reset flow", "description": TASK_BODY,
+                                    "issue_type": "Epic", "labels": ["auth-flow"], "parent": "LPP-5"})
+        self.assertEqual(code, 0, data)
+        code, data, _ = self.run_cli("submit", "--draft", data["id"], "--confirm", data["id"])
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["descriptor"]["payload"]["parent"], "LPP-5")
+        self.assertEqual(data["descriptor"]["payload"]["issueTypeName"], "Epic")
+

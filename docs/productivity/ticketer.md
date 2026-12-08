@@ -24,6 +24,24 @@ Yes. List the fields under `[required_by_type]` in the team config, keyed by iss
 **Where does the parent ladder live?**
 In the Jira provider config, next to the parent allow-list. A Jira config with no parent ladder keeps the previous parent behavior.
 
+**Where do Team, QA Assignee, Project Manager, and the domains come from?**
+From the `[profile]` table in the Jira provider config. The agent fills them into every create, so you are not asked for them. `ticketer.py context --issue-type <type>` lists any profile key that is not set.
+
+**How does it pick the sprint?**
+The `[sprint]` table names a board, a name prefix (for example `ECP - `), the sprint field, and the issue types that need a sprint answer. On an eligible create the agent asks "current sprint or backlog?". For `current`, it reads the board's active sprints once, keeps the one whose name starts with the prefix, and caches it for the same time as the other tracker metadata. Two matches or none stops the filing.
+
+**Why is Team set after the ticket is created?**
+Jira rejects Team on create. The skill creates the ticket, then runs one edit to set Team. Sub-tasks inherit Team from their parent, so they never get one.
+
+**How are titles checked?**
+The `[summary]` table holds a regex that the whole title must match, an optional maximum length, and a guide line. The draft refuses a title that does not match. The guide is printed for the agent to write to. Exempt issue types skip both checks.
+
+**How does it pick the parent epic?**
+For a Story, Task, or Bug, the agent runs `candidates --kind epic`. That lists the open Epics of your profile team. Tech Domain does not narrow it. The list is cached for `[epics] cache_hours` (4 by default). The agent ranks it by the words in the summary and shows you a short list. For an Epic's parent, the same thing runs with `--kind roadmap` over the open Projects and Initiatives.
+
+**What if no epic fits?**
+The agent offers two choices and does not pick one for you. You can create an Epic, which gets its own confirm. Or you can file with a `parent_waiver`, which is a written reason and no parent. The confirm line then shows `parent: none (waiver: ...)`. A waiver is an exception to the rule that every ticket has an epic, so use it only when you choose it.
+
 **What does the confirm line show for a parent?**
 The parent's key, issue type, summary, and status name. Nothing is filed until you say yes.
 
@@ -49,9 +67,15 @@ After the ticket is filed, the agent reads it back and the CLI compares the fiel
 
 - The agent shows you a rendered draft and waits for a yes before anything is filed.
 - When a parent ladder applies, that draft shows the parent's key, issue type, summary, and status name.
+- A Story, Task, or Bug is linked to an Epic from the team's cached list. No parent search runs for it unless the cache is empty or stale.
+- A parent that is not in the cached list is read on its own. That read is one tracker call.
+- Asking for `candidates` with a fresh cache makes no tracker call.
 - A search that has to sit under a parent type still shows at most 10 matches, with a note when more matches exist.
 - A GitHub-mapped directory files as it does today.
 - A draft missing a required field comes back with a specific error, and the agent fixes it instead of filing anyway.
+- An eligible create asks "current sprint or backlog?" before it drafts, and the confirm line shows the sprint name.
+- A new Jira ticket is created first and Team is set by a follow-up edit, so Team is on the ticket after filing.
+- A title that does not match the configured title format is refused before the confirm screen.
 - Labels reach the tracker in lowercase kebab-case.
 - A description with acceptance criteria that skip a number, repeat one, or lack the `AC<n>:` prefix comes back with `ac_out_of_sequence` or `ac_not_numbered`, and the agent fixes it instead of filing anyway.
 - After filing, the agent reports the ticket reference and either confirms the fields match or names the one that does not.
