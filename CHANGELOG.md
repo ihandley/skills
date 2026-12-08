@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/ihandley/skills/compare/ihandley-skills-v0.11.1...ihandley-skills-v0.12.0) (2026-12-08)
+
+
+### Features
+
+* **ticketer:** read profile, sprint, title rules, and team epics from config ([#169](https://github.com/ihandley/skills/issues/169)) ([2b1232f](https://github.com/ihandley/skills/commit/2b1232f8793665e230e96f7a727532a76aeaa301))
+
 ## [0.11.1](https://github.com/ihandley/skills/compare/ihandley-skills-v0.11.0...ihandley-skills-v0.11.1) (2026-12-07)
 
 
