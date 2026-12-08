@@ -79,7 +79,7 @@ class TestSprintSection(RenderCase):
         self.assertIn("Sprints are 2 weeks long, counted from 2026-11-09.", out)
 
     def test_single_epic_gets_one_sprint_row(self):
-        f = real_forecast(epic="LV-1", remaining_points=30, scope_file=None, **self.CADENCE)
+        f = real_forecast(epic="LV-1", remaining_items=30, scope_file=None, **self.CADENCE)
         self.assertIn(f"| LV-1 | Sprint {f['likely_sprint']['number']} (", self.ok(forecast=f))
 
     def test_dates_table_unchanged_by_sprints(self):
@@ -95,7 +95,7 @@ class TestDatesTable(RenderCase):
         self.assertEqual([r["epic"] for r in FORECAST["chain"]], ["LV-12", "LV-10", "LV-11"])
 
     def test_single_epic_forecast_gets_one_row(self):
-        f = real_forecast(epic="LV-1", remaining_points=30, scope_file=None)
+        f = real_forecast(epic="LV-1", remaining_items=30, scope_file=None)
         out = self.ok(forecast=f)
         self.assertIn(f"| LV-1 | {f['likely_date']} | {f['due_date']} |", out)
 
@@ -131,23 +131,23 @@ class TestHowBuilt(RenderCase):
     def test_states_remaining_pace_order_and_review_date(self):
         out = self.ok()
         section = out.split("## How the dates were built")[1].split("\n## ")[0]
-        self.assertIn("Remaining work: 12 points", section)  # 2 + 5 + 5 open points in the fixture
-        self.assertIn("6 points per week", section)  # mean of 4 and 8
+        self.assertIn("Remaining work: 5 items", section)  # 1 + 2 + 2 open tickets in the fixture
+        self.assertIn("6 items per week", section)  # mean of 4 and 8
         self.assertIn("LV-12, LV-10, LV-11", section)
         self.assertIn("2026-12-16", section)  # as_of + 28 days
-        self.assertIn("Not in the dates: 3 points", section)  # LV-10 story in Testing
+        self.assertIn("Not in the dates: 1 items", section)  # LV-10 story in Testing
 
 
 class TestSingleEpicTesting(RenderCase):
     def test_single_epic_uses_its_own_testing_total(self):
-        # LV-10 has 3 points in Testing; LV-11 has none.
+        # LV-10 has 1 ticket in Testing; LV-11 has none.
         f11 = real_forecast(epic="LV-11")
         self.assertNotIn("Not in the dates", self.ok(forecast=f11))
         f10 = real_forecast(epic="LV-10")
-        self.assertIn("Not in the dates: 3 points", self.ok(forecast=f10))
+        self.assertIn("Not in the dates: 1 items", self.ok(forecast=f10))
 
     def test_chain_uses_the_aggregate(self):
-        self.assertIn("Not in the dates: 3 points", self.ok())
+        self.assertIn("Not in the dates: 1 items", self.ok())
 
 
 class TestProduction(RenderCase):
@@ -189,7 +189,7 @@ class TestLabels(RenderCase):
     def test_warnings_expiry_and_trigger_present(self):
         out = self.ok()
         self.assertIn("Short history", out)
-        self.assertIn("LV-105 is open and has no points", out)
+        self.assertNotIn("LV-105", out)
         self.assertIn("Expires 2026-12-16", out)
         self.assertIn("Rerun when the expiry date passes", out)
 
@@ -204,6 +204,19 @@ class TestLabels(RenderCase):
 
 
 class TestUnitAndRealForecast(RenderCase):
+    def test_hours_estimate_is_shown_beside_the_dates(self):
+        f = json.loads(json.dumps(FORECAST))
+        f["scope"]["epics"][0]["hours_estimate"] = {"min": 4, "likely": 8, "max": 16}
+        f["scope"]["epics"][0]["ticket_hours"] = [{"ticket": "LV-121", "min": 1, "likely": 2, "max": 3}]
+        out = self.ok(forecast=f)
+        self.assertIn("## Size", out)
+        self.assertIn("They do not set the dates", out)
+        self.assertIn("| Ticket | Min | Likely | Max |", out)
+        self.assertIn("| --- | --- | --- | --- |", out)
+        self.assertIn("| LV-12 | 4 | 8 | 16 |", out)
+        self.assertIn("| LV-121 | 1 | 2 | 3 |", out)
+        self.assertIn(f"| LV-12 | {f['chain'][0]['likely_date']} | {f['chain'][0]['due_date']} |", out)
+
     def test_items_unit_named_and_parked_items_counted(self):
         f = real_forecast("--unit", "items")
         out = self.ok(forecast=f)
@@ -213,7 +226,7 @@ class TestUnitAndRealForecast(RenderCase):
         self.assertIn("Not in the dates: 1 items", section)
 
     def test_renders_real_forecast_output_for_a_single_epic(self):
-        f = real_forecast(epic="LV-10", scope_file=None, remaining_points=60, soak_weeks=2)
+        f = real_forecast(epic="LV-10", scope_file=None, remaining_items=60, soak_weeks=2)
         out = self.ok(forecast=f)
         self.assertIn(f"| LV-10 | {f['likely_date']} | {f['due_date']} |", out)
         self.assertIn(f["expiry"], out)

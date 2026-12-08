@@ -25,8 +25,8 @@ DUE_PERCENTILE = 85
 DEFAULT_TRIALS = 10000
 DEFAULT_EXPIRY_DAYS = 28
 MAX_WEEKS = 520
-UNITS = ("points", "items")
-DEFAULT_UNIT = "points"
+UNITS = ("items",)
+DEFAULT_UNIT = "items"
 
 
 def refresh_trigger(unit: str) -> str:
@@ -38,7 +38,11 @@ def refresh_trigger(unit: str) -> str:
 
 ASSUMED = "assumed, not measured"
 NO_SOAK_NOTE = "No soak length is set, so production has no date. Set soak_weeks to get one."
-POINTS_FIELD = "customfield_10024"
+START_DATE_FIELD = "customfield_10015"
+POINTS_RETIRED = (
+    "story points are retired. This inputs file still carries them "
+    '(unit "points", remaining_points, or points_field). Drop those keys and rerun with items.'
+)
 WINDOW_WEEKS = 12
 COUNT_STATUSES = ("Testing", "Done")
 CANCELED = "Canceled"
@@ -51,6 +55,14 @@ SCOPE_DEPENDENT = ("remaining_points", "remaining_items", "scope_file", "epic_or
 
 class Refusal(Exception):
     pass
+
+
+def reject_points(data: dict, unit: str | None = None) -> None:
+    """Story points no longer drive a forecast. A file that still carries them is refused."""
+    chosen = unit if unit is not None else data.get("unit")
+    carried = any(not blank(data.get(name)) for name in ("remaining_points", "points_field"))
+    if chosen == "points" or carried:
+        raise Refusal(POINTS_RETIRED)
 
 
 def load_json(path: Path, what: str):
@@ -67,8 +79,8 @@ def monday(d: date) -> date:
 
 
 def unit_keys(unit: str) -> tuple[str, str]:
-    """The (remaining, parked) key names for a unit. Parked is the work waiting in Testing."""
-    return f"remaining_{unit}", "not_in_the_dates" if unit == "points" else f"not_in_the_dates_{unit}"
+    """The (remaining, parked) key names. Parked is the work waiting in Testing."""
+    return f"remaining_{unit}", f"not_in_the_dates_{unit}"
 
 
 def as_of_date(data: dict) -> date:
@@ -81,9 +93,9 @@ def window_start(data: dict) -> date:
 
 def queries(inputs_path: Path) -> dict:
     data = load_json(inputs_path, "inputs file")
+    reject_points(data)
     if not data.get("assignee"):
         raise Refusal("inputs file is missing required field: assignee")
-    field = data.get("points_field", POINTS_FIELD)
     start = window_start(data).isoformat()
     jql = (
         f'assignee = "{data["assignee"]}" AND status changed TO ("Testing", "Done") '
@@ -93,7 +105,7 @@ def queries(inputs_path: Path) -> dict:
         "operations": [{
             "operation": "jira.search_issues",
             "purpose": "pace",
-            "payload": {"jql": jql, "fields": SEARCH_FIELDS + [field], "expand": "changelog"},
+            "payload": {"jql": jql, "fields": SEARCH_FIELDS, "expand": "changelog"},
             "note": (
                 "Page through every result; keep each page. Jira truncates the changelog it expands on a search: "
                 "when an issue has changelog.total above the histories returned, fetch that issue's remaining "
@@ -107,7 +119,6 @@ def queries(inputs_path: Path) -> dict:
             f"Also set as_of to {as_of_date(data).isoformat()}, the date this window was built from, "
             "so a rerun reads the same weeks."
         ),
-        "points_field": field,
         "as_of": as_of_date(data).isoformat(),
     }
 
@@ -131,16 +142,14 @@ def ended_canceled(issue: dict) -> bool:
     return bool(moves) and moves[-1][1] == CANCELED
 
 
-def pace_from_results(data: dict, base: Path, unit: str = DEFAULT_UNIT) -> tuple[list[dict], list[str], list[str]]:
+def pace_from_results(data: dict, base: Path) -> tuple[list[dict], list[str], list[str]]:
     raw = load_json(base / data["jira_results_file"], "Jira results file")
     pages = raw if isinstance(raw, list) else [raw]
     issues = [i for page in pages for i in page.get("issues", [])]
-    field = data.get("points_field", POINTS_FIELD)
     parents = {(i.get("fields", {}).get("parent") or {}).get("key") for i in issues}
     start = window_start(data)
     end = start + timedelta(weeks=WINDOW_WEEKS)
     totals = {start + timedelta(weeks=n): 0.0 for n in range(WINDOW_WEEKS)}
-    unpointed, pointed_seen = [], 0
     for issue in issues:
         f = issue.get("fields", {})
         total = (issue.get("changelog") or {}).get("total")
@@ -157,27 +166,9 @@ def pace_from_results(data: dict, base: Path, unit: str = DEFAULT_UNIT) -> tuple
         counted = first_count_date(issue)
         if counted is None or not (start <= counted < end):
             continue
-        if unit == "items":
-            totals[monday(counted)] += 1
-            continue
-        pts = f.get(field)
-        if not pts:
-            unpointed.append(issue["key"])
-            continue
-        pointed_seen += 1
-        totals[monday(counted)] += float(pts)
-    warnings = []
-    if unpointed:
-        warnings.append(
-            f"Unpointed tickets left out of Pace ({len(unpointed)}): {', '.join(unpointed)}. Fix the points before trusting the dates."
-        )
-    if unpointed and not pointed_seen:
-        raise Refusal(
-            f"no history: the points field {field} is empty on every counted ticket ({', '.join(unpointed)}). "
-            "Check the points_field input names the field this tenant populates."
-        )
+        totals[monday(counted)] += 1
     history = [{"week": w.isoformat(), "points": int(p) if p == int(p) else p} for w, p in sorted(totals.items())]
-    return history, warnings, unpointed
+    return history, [], []
 
 
 def history_warnings(history: list[dict]) -> list[str]:
@@ -186,7 +177,7 @@ def history_warnings(history: list[dict]) -> list[str]:
     active = sum(1 for p in pts if p > 0)
     if len(pts) < WINDOW_WEEKS or active < MIN_ACTIVE_WEEKS:
         warnings.append(
-            f"Short history: {active} of {len(pts)} weeks have points (want {WINDOW_WEEKS} weeks, at least {MIN_ACTIVE_WEEKS} active). Percentiles are weak."
+            f"Short history: {active} of {len(pts)} weeks have items (want {WINDOW_WEEKS} weeks, at least {MIN_ACTIVE_WEEKS} active). Percentiles are weak."
         )
     mean = sum(pts) / len(pts) if pts else 0
     if mean > 0:
@@ -196,7 +187,7 @@ def history_warnings(history: list[dict]) -> list[str]:
     return warnings
 
 
-def load_history(data: dict, base: Path, unit: str = DEFAULT_UNIT) -> tuple[list[dict], list[str], list[str]]:
+def load_history(data: dict, base: Path) -> tuple[list[dict], list[str], list[str]]:
     warnings, unpointed = [], []
     history = data.get("history")
     if history is None and data.get("history_file"):
@@ -204,10 +195,10 @@ def load_history(data: dict, base: Path, unit: str = DEFAULT_UNIT) -> tuple[list
     if history is None and data.get("jira_results_file"):
         if not data.get("as_of"):
             raise Refusal("as_of is required with jira_results_file: the 12 week window must end on a fixed date, or a rerun shifts the dates.")
-        history, warnings, unpointed = pace_from_results(data, base, unit)
+        history, warnings, unpointed = pace_from_results(data, base)
     history = history or []
     if not any(float(w.get("points", 0)) > 0 for w in history):
-        raise Refusal("no history: saved weekly Pace is empty or has no points, so no date can be forecast.")
+        raise Refusal("no history: saved weekly Pace is empty or has no items, so no date can be forecast.")
     return history, warnings + history_warnings(history), unpointed
 
 
@@ -215,21 +206,66 @@ KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$")
 NOT_IN_DATES_STATUS = "testing"
 
 
-def scope_points_field(inputs_path: Path | None) -> str:
-    return load_json(inputs_path, "inputs file").get("points_field", POINTS_FIELD) if inputs_path else POINTS_FIELD
+HOURS_BLOCK = re.compile(
+    r"(?im)^[ \t]*hours estimate[ \t]*\n+"
+    r"[ \t]*min:[ \t]*(\d+(?:\.\d+)?)[ \t]*\n+"
+    r"[ \t]*likely:[ \t]*(\d+(?:\.\d+)?)[ \t]*\n+"
+    r"[ \t]*max:[ \t]*(\d+(?:\.\d+)?)[ \t]*$"
+)
 
 
-def scope_queries(key: str, field: str = POINTS_FIELD) -> dict:
+def _number(raw: str) -> int | float:
+    value = float(raw)
+    return int(value) if value == int(value) else value
+
+
+def description_text(value) -> str:
+    """Plain text of a Jira description, whether it was saved as a string or as Atlassian document JSON."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    chunks: list[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, list):
+            for child in node:
+                walk(child)
+            return
+        if not isinstance(node, dict):
+            return
+        if isinstance(node.get("text"), str):
+            chunks.append(node["text"])
+        if node.get("type") == "hardBreak":
+            chunks.append("\n")
+        for child in node.get("content") or []:
+            walk(child)
+        if node.get("type") in ("paragraph", "heading"):
+            chunks.append("\n")
+
+    walk(value)
+    return "".join(chunks)
+
+
+def hours_estimate(value) -> dict | None:
+    """The three-point block in a description, or None when the block is absent or incomplete."""
+    match = HOURS_BLOCK.search(description_text(value))
+    if not match:
+        return None
+    low, likely, high = (_number(g) for g in match.groups())
+    return {"min": low, "likely": likely, "max": high}
+
+
+def scope_queries(key: str) -> dict:
     if not KEY_RE.match(key):
         raise Refusal(f"not a Jira key: {key!r}")
-    fields = ["summary", "issuetype", "status", "parent", "subtasks", "issuelinks", field]
+    fields = ["summary", "issuetype", "status", "parent", "subtasks", "issuelinks", "description"]
     epics = _epic_subquery(key)
     return {
-        "points_field": field,
         "note": (
             "Run the operations in order with the Atlassian tool, paging through every result. Fill {epic_keys} and "
             "{ticket_keys} (comma-separated) from the earlier results. Save all issues merged as "
-            f'{{"issues": [...]}} JSON and point scope_file at it. Points are read from {field}.'
+            '{"issues": [...]} JSON and point scope_file at it. Descriptions are read for an Hours estimate block.'
         ),
         "operations": [
             {"operation": "jira.search_issues", "purpose": "epics with Blocks links",
@@ -309,33 +345,35 @@ def scope(data: dict, base: Path, unit: str = DEFAULT_UNIT) -> dict:
         order = propose_order(epics, pairs, warnings)
         source = "blocks"
     remaining_key, parked_key = unit_keys(unit)
-    field = data.get("points_field", POINTS_FIELD)
-    open_leaves = unpointed_leaves = 0
-    rows = {k: {"epic": k, remaining_key: 0, parked_key: 0} for k in order}
+    rows = {k: {"epic": k, remaining_key: 0, parked_key: 0, "_children": 0} for k in order}
+    ticket_hours: dict[str, list[dict]] = {k: [] for k in order}
     for issue in issues.values():
         f = issue["fields"]
-        if f["issuetype"]["name"] == "Epic" or f.get("subtasks"):
+        if f["issuetype"]["name"] == "Epic":
             continue
         epic = epic_of(issue)
-        status = f["status"]
-        if epic is None or status["statusCategory"]["key"] == "done" or status["name"].lower() == "canceled":
+        if epic is None:
             continue
-        open_leaves += 1
-        pts = 1 if unit == "items" else f.get(field)
-        if pts is None:
-            unpointed_leaves += 1
-            warnings.append(f"{issue['key']} is open and has no points; left out of the sums.")
-        elif status["name"].lower() == NOT_IN_DATES_STATUS:
-            rows[epic][parked_key] += pts
+        rows[epic]["_children"] += 1
+        estimate = hours_estimate(f.get("description"))
+        if estimate:
+            ticket_hours[epic].append({"ticket": issue["key"], **estimate})
+        if f.get("subtasks"):
+            continue
+        status = f["status"]
+        if status["statusCategory"]["key"] == "done" or status["name"].lower() == "canceled":
+            continue
+        if status["name"].lower() == NOT_IN_DATES_STATUS:
+            rows[epic][parked_key] += 1
         else:
-            rows[epic][remaining_key] += pts
-    if unit == "points" and open_leaves and unpointed_leaves == open_leaves:
-        warnings.append(
-            f"The points field {field} is empty on every open ticket in scope ({open_leaves}), so remaining work is 0. "
-            "Check that points_field names the field this tenant populates."
-        )
+            rows[epic][remaining_key] += 1
+    for key in order:
+        estimate = hours_estimate(issues[key]["fields"].get("description"))
+        if estimate:
+            rows[key]["hours_estimate"] = estimate
+        if ticket_hours[key]:
+            rows[key]["ticket_hours"] = sorted(ticket_hours[key], key=lambda row: row["ticket"])
     return {
-        "points_field": field,
         "initiative": data.get("initiative"),
         "order_source": source,
         "epics": [rows[k] for k in order],
@@ -471,10 +509,27 @@ def parse_percentiles(text: str | None) -> list[int]:
     return sorted(set(levels))
 
 
+def refuse_childless(rows: dict[str, dict], epics: list[str]) -> None:
+    """An epic with no child tickets has no date. Its hours estimate, when present, is only a size."""
+    bare = []
+    for key in epics:
+        row = rows.get(key)
+        if row is None or row.get("_children"):
+            continue
+        estimate = row.get("hours_estimate")
+        size = ""
+        if estimate:
+            size = f" Hours estimate: min {estimate['min']}, likely {estimate['likely']}, max {estimate['max']}."
+        bare.append(f"{key} has no child tickets, so it has no date.{size} Split it into tickets first.")
+    if bare:
+        raise Refusal(" ".join(bare))
+
+
 def forecast(inputs_path: Path, percentiles: str | None = None, unit: str | None = None) -> dict:
     levels = parse_percentiles(percentiles)
     data = load_json(inputs_path, "inputs file")
     unit = unit or data.get("unit") or DEFAULT_UNIT
+    reject_points(data, unit)
     if unit not in UNITS:
         raise Refusal(f"unit must be one of {', '.join(UNITS)}, got {unit!r}")
     remaining_key, _ = unit_keys(unit)
@@ -492,10 +547,15 @@ def forecast(inputs_path: Path, percentiles: str | None = None, unit: str | None
         else:
             chain_epics = scoped["epics"]
             data[remaining_key] = sum(r[remaining_key] for r in chain_epics)
+    if scoped:
+        dated = [data["epic"]] if data.get("epic") else [r["epic"] for r in (chain_epics or [])]
+        refuse_childless(rows, dated)
+        for row in scoped["epics"]:
+            row.pop("_children", None)
     for key in (remaining_key, "start_date"):
         if key not in data:
             raise Refusal(f"inputs file is missing required field: {key}")
-    history, warnings, unpointed = load_history(data, inputs_path.parent, unit)
+    history, warnings, unpointed = load_history(data, inputs_path.parent)
     start = date.fromisoformat(data["start_date"])
     share = parse_share(data.get("capacity_share", [1, 1]))
     december = parse_december_factor(data.get("december_factor"))
@@ -589,7 +649,6 @@ def forecast(inputs_path: Path, percentiles: str | None = None, unit: str | None
             "capacity_share": list(share),
             "seed": seed,
             "trials": trials,
-            "points_field": data.get("points_field", POINTS_FIELD),
         },
     }
     if sprints:
@@ -663,6 +722,29 @@ def sprint_section(fc: dict, chain: list[dict]) -> list[str]:
     return out + ["", f"Sprints are {cadence.get('length_weeks')} weeks long, counted from {cadence.get('start')}.", ""]
 
 
+def size_section(fc: dict) -> list[str]:
+    """Hours estimates from descriptions. They describe size and do not set the dates."""
+    scope = fc.get("scope") or {}
+    if fc.get("chain"):
+        wanted = {r["epic"] for r in fc["chain"]}
+    elif fc.get("epic"):
+        wanted = {fc["epic"]}
+    else:
+        wanted = set()
+    rows = [r for r in scope.get("epics", []) if r.get("epic") in wanted and (r.get("hours_estimate") or r.get("ticket_hours"))]
+    if not rows:
+        return []
+    lines = ["## Size", "", "Hours estimates describe size. They do not set the dates.", "",
+             "| Ticket | Min | Likely | Max |", "| --- | --- | --- | --- |"]
+    for row in rows:
+        estimate = row.get("hours_estimate")
+        if estimate:
+            lines.append(f"| {row['epic']} | {estimate['min']} | {estimate['likely']} | {estimate['max']} |")
+        for ticket in row.get("ticket_hours") or []:
+            lines.append(f"| {ticket['ticket']} | {ticket['min']} | {ticket['likely']} | {ticket['max']} |")
+    return lines + [""]
+
+
 def render(forecast_path: Path, prose_path: Path) -> str:
     fc = load_json(forecast_path, "forecast file")
     prose = load_json(prose_path, "prose file")
@@ -695,6 +777,7 @@ def render(forecast_path: Path, prose_path: Path) -> str:
     out += [f"| {r['epic']} | {r['likely_date']} | {r['due_date']} |" for r in chain]
     out += ["", f"Likely date: the date by which {fc.get('likely_percentile', LIKELY_PERCENTILE)}% of runs finish.",
             f"Due date: the date by which {fc.get('due_percentile', DUE_PERCENTILE)}% of runs finish.", ""]
+    out += size_section(fc)
     out += sprint_section(fc, chain)
     out += production_section(fc, chain)
     for key, heading in PROSE_SECTIONS:
@@ -744,12 +827,8 @@ def inputs_missing(data: dict) -> list[dict]:
     has = lambda *keys: any(not blank(data.get(k)) for k in keys)
     if not has("epic", "initiative", "scope_file"):
         ask("scope", "Which initiative or epics do you want to plan (Jira key)?")
-    unit = data.get("unit") or DEFAULT_UNIT
-    if unit == "items":
-        if not has("remaining_items", "scope_file"):
-            ask("remaining", "How many open tickets remain on the epic?")
-    elif not has("remaining_points", "scope_file"):
-        ask("remaining", "How many story points remain on the epic?")
+    if not has("remaining_items", "scope_file"):
+        ask("remaining", "How many open tickets remain on the epic?")
     if not valid_date(data.get("start_date")):
         ask("start_date", "On what date does the work start (YYYY-MM-DD)?")
     if not has("history", "history_file", "jira_results_file"):
@@ -804,6 +883,7 @@ def inputs_set(path: Path, pairs: list[str]) -> dict:
             raise Refusal(f"unknown input {key!r}; known: {', '.join(KNOWN_INPUTS)}")
         updates[key] = inputs_value(key, raw)
     changed = any(k in updates and updates[k] != data.get(k) for k in SCOPE_KEYS)
+    reject_points({**data, **updates})
     if changed and any(not blank(data.get(k)) for k in SCOPE_KEYS):
         # The scope key changed: work tied to the old key is stale. Pace history and the other keys stay.
         for k in SCOPE_DEPENDENT + SCOPE_KEYS:
@@ -819,19 +899,23 @@ def inputs_check(path: Path) -> dict:
     data = load_json(path, "inputs file") if path.exists() else {}
     if not isinstance(data, dict):
         raise Refusal(f"inputs file must hold a JSON object: {path}")
+    reject_points(data)
     return inputs_report(data)
 
 
 def writeback_edits(data: dict) -> list[dict]:
-    """One edit per epic: the Jira due date is the Due date, never the Likely date."""
+    """One edit per epic: Start date is the saved input, and the Jira due date is the Due date."""
     rows = data.get("chain") or ([{"epic": data.get("epic"), "due_date": data.get("due_date")}] if data.get("epic") else [])
+    if not rows:
+        raise Refusal("forecast has no epic to write back")
+    start = (data.get("inputs") or {}).get("start_date")
+    if not valid_date(start):
+        raise Refusal("forecast has no start date to write back")
     edits = []
     for row in rows:
         if not row.get("epic") or not valid_date(row.get("due_date")):
             raise Refusal(f"forecast has no epic or Due date to write back: {row}")
-        edits.append({"epic": row["epic"], "duedate": row["due_date"]})
-    if not edits:
-        raise Refusal("forecast has no epic to write back")
+        edits.append({"epic": row["epic"], "start_date": start, "duedate": row["due_date"]})
     return edits
 
 
@@ -847,7 +931,7 @@ def writeback(forecast_path: Path, mode: str, confirm: str | None) -> dict:
     if mode == "prepare":
         return {
             "edits": edits, "code": code,
-            "ask": f"Show the edits to the user, then ask: Write these due dates to Jira? (yes / no). "
+            "ask": f"Show the edits to the user, then ask: Write these start dates and due dates to Jira? (yes / no). "
                    f"Only on 'yes': forecaster.py writeback emit --forecast <file> --confirm {code}",
         }
     if confirm != code:
@@ -856,8 +940,9 @@ def writeback(forecast_path: Path, mode: str, confirm: str | None) -> dict:
     return {"descriptors": [
         {"operation": "jira.edit_issue",
          "payload": {"cloudId": "<cloud_id>", "issueIdOrKey": e["epic"],
-                     "fields": {"duedate": e["duedate"]}, "contentFormat": "markdown"},
-         "note": "Run with editJiraIssue. Sets the Jira due date to the Due date (85%)."}
+                     "fields": {START_DATE_FIELD: e["start_date"], "duedate": e["duedate"]},
+                     "contentFormat": "markdown"},
+         "note": "Run with editJiraIssue. Sets the Start date to the saved start date and the Due date to the Due date (85%)."}
         for e in edits]}
 
 
@@ -869,7 +954,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("forecast", help="forecast one epic from an inputs file and saved Pace")
     p.add_argument("--inputs", required=True, type=Path)
-    p.add_argument("--unit", choices=UNITS, help="count points (default) or tickets for Pace and remaining work")
+    p.add_argument("--unit", choices=UNITS, help="count finished and open leaf tickets (the only unit)")
     p.add_argument("--percentiles", help="comma-separated levels, default 50,85 (for example 50,70,95)")
     q = sub.add_parser("queries", help="emit the Jira operations to run; never calls Jira")
     qsub = q.add_subparsers(dest="mode", required=True)
@@ -877,7 +962,7 @@ def main(argv: list[str] | None = None) -> int:
     qp.add_argument("--inputs", required=True, type=Path)
     qs = qsub.add_parser("scope", help="initiative and epic search with Blocks links")
     qs.add_argument("--key", required=True, help="initiative or epic key")
-    qs.add_argument("--inputs", type=Path, help="inputs file; its points_field is read (default customfield_10024)")
+    qs.add_argument("--inputs", type=Path, help="inputs file; a file that still carries story points is refused")
     r = sub.add_parser("render", help="print the plan as Confluence-ready markdown")
     r.add_argument("--forecast", required=True, type=Path, help="output of the forecast command")
     r.add_argument("--prose", required=True, type=Path, help="JSON with the four prose sections")
@@ -911,7 +996,12 @@ def main(argv: list[str] | None = None) -> int:
             print(render(args.forecast, args.prose))
             return 0
         if args.command == "queries":
-            result = queries(args.inputs) if args.mode == "pace" else scope_queries(args.key, scope_points_field(args.inputs))
+            if args.mode == "pace":
+                result = queries(args.inputs)
+            else:
+                if args.inputs:
+                    reject_points(load_json(args.inputs, "inputs file"))
+                result = scope_queries(args.key)
         else:
             result = forecast(args.inputs, args.percentiles, args.unit)
     except Refusal as exc:

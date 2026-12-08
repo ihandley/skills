@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import time
@@ -70,7 +71,15 @@ CONFIG_KEYS = {
     "parent_project",
     "parent_match_field",
     "parent_match_type",
+    "profile",
+    "sprint",
+    "summary",
+    "epics",
 }
+SPRINT_KEYS = {"board_id", "name_prefix", "field", "issue_types"}
+SUMMARY_KEYS = {"pattern", "max_length", "guide", "exempt_types"}
+EPICS_DEFAULTS = {"cache_hours": 4, "roadmap_cache_hours": 24}
+EPICS_KEYS = set(EPICS_DEFAULTS)
 CREATE, UPDATE = "create", "update"
 
 
@@ -308,6 +317,72 @@ def check_parent_config(data, problems):
         problems.append(err("bad_type", "%s is required when the other parent match key is set" % missing, missing))
 
 
+def check_profile_sprint_summary(data, adapter, problems):
+    """Shape checks for the Jira-only tables. A table that is absent is fine."""
+    if "profile" in data:
+        profile = data["profile"]
+        if not isinstance(profile, dict):
+            problems.append(err("bad_type", "[profile] must be a table", "profile"))
+        else:
+            for name, value in profile.items():
+                if name not in getattr(adapter, "PROFILE_FIELDS", {}):
+                    problems.append(err("bad_profile_key", "[profile] key %r is not known for this tracker" % name, name))
+                elif not (isinstance(value, str) and value.strip()):
+                    problems.append(err("bad_type", "[profile] %s must be a non-empty string" % name, name))
+    if "sprint" in data:
+        sprint = data["sprint"]
+        if not isinstance(sprint, dict):
+            problems.append(err("bad_type", "[sprint] must be a table", "sprint"))
+        else:
+            for name in sorted(set(sprint) - SPRINT_KEYS):
+                problems.append(err("unknown_config_key", "[sprint] has unknown key %r" % name, name))
+            board = sprint.get("board_id")
+            if not (isinstance(board, int) and not isinstance(board, bool) and board > 0):
+                problems.append(err("bad_type", "[sprint] board_id must be a positive integer", "board_id"))
+            if not (isinstance(sprint.get("name_prefix"), str) and sprint.get("name_prefix")):
+                problems.append(err("bad_type", "[sprint] name_prefix must be a non-empty string", "name_prefix"))
+            if not (isinstance(sprint.get("field"), str) and re.fullmatch(r"customfield_[0-9]+", sprint.get("field", ""))):
+                problems.append(err("bad_type", "[sprint] field must look like customfield_NNNNN", "field"))
+            if not _string_list(sprint.get("issue_types", [])):
+                problems.append(err("bad_type", "[sprint] issue_types must be a list of strings", "issue_types"))
+    if "summary" in data:
+        summary = data["summary"]
+        if not isinstance(summary, dict):
+            problems.append(err("bad_type", "[summary] must be a table", "summary"))
+        else:
+            for name in sorted(set(summary) - SUMMARY_KEYS):
+                problems.append(err("unknown_config_key", "[summary] has unknown key %r" % name, name))
+            if "pattern" in summary:
+                try:
+                    re.compile(summary["pattern"])
+                except (TypeError, re.error) as exc:
+                    problems.append(err("bad_type", "[summary] pattern is not a valid regex: %s" % exc, "pattern"))
+            if "max_length" in summary and not (isinstance(summary["max_length"], int)
+                                                and not isinstance(summary["max_length"], bool) and summary["max_length"] > 0):
+                problems.append(err("bad_type", "[summary] max_length must be a positive integer", "max_length"))
+            if "guide" in summary and not isinstance(summary["guide"], str):
+                problems.append(err("bad_type", "[summary] guide must be a string", "guide"))
+            if "exempt_types" in summary and not _string_list(summary["exempt_types"]):
+                problems.append(err("bad_type", "[summary] exempt_types must be a list of strings", "exempt_types"))
+
+
+    if "epics" in data:
+        epics = data["epics"]
+        if not isinstance(epics, dict):
+            problems.append(err("bad_type", "[epics] must be a table", "epics"))
+        else:
+            for name in sorted(set(epics) - EPICS_KEYS):
+                problems.append(err("unknown_config_key", "[epics] has unknown key %r" % name, name))
+            for name in sorted(set(epics) & EPICS_KEYS):
+                value = epics[name]
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                    problems.append(err("bad_type", "[epics] %s must be a positive number of hours" % name, name))
+
+
+def _string_list(value):
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
 def deep_merge_config(data, overrides):
     for key, value in overrides.items():
         if key in ("defaults", "extra") and isinstance(value, dict):
@@ -339,6 +414,8 @@ def load_config(path, overrides=None):
             isinstance(v, list) and all(isinstance(n, str) for n in v) for v in by_type.values())):
         problems.append(err("bad_type", "required_by_type must be a table of issue type to a list of strings", "required_by_type"))
     check_parent_config(data, problems)
+    if tracker in ADAPTERS:
+        check_profile_sprint_summary(data, get_adapter(tracker), problems)
     for key in ("normalize_labels", "enforce_templates", "require_metadata"):
         if key in data and not isinstance(data[key], bool):
             problems.append(err("bad_type", "%s must be true or false" % key, key))
@@ -351,7 +428,7 @@ def load_config(path, overrides=None):
     for table in ("defaults", "extra"):
         if table in data and not isinstance(data[table], dict):
             problems.append(err("bad_type", "[%s] must be a table" % table, table))
-    if tracker in ADAPTERS and all(isinstance(data.get(t, {}), dict) for t in ("defaults", "extra")):
+    if tracker in ADAPTERS and all(isinstance(data.get(t, {}), dict) for t in ("defaults", "extra", "profile")):
         adapter = get_adapter(tracker)
         for key in data.get("defaults", {}):
             if key not in adapter.DRAFT_KEYS or key in ("operation", "key"):
@@ -364,7 +441,7 @@ def load_config(path, overrides=None):
                 "unsupported_config",
                 "%s config cannot contain %s" % (tracker, ", ".join(rejected)),
             ))
-        for table in ("defaults", "extra"):
+        for table in ("defaults", "extra", "profile"):
             for key, value in data.get(table, {}).items():
                 if value == PLACEHOLDER:
                     problems.append(err("placeholder", "%s.%s is still %s; set a real value" % (table, key, PLACEHOLDER), key))
@@ -383,6 +460,10 @@ def load_config(path, overrides=None):
     data.setdefault("draft_max_age_hours", 4)
     data.setdefault("defaults", {})
     data.setdefault("extra", {})
+    data.setdefault("profile", {})
+    data.setdefault("sprint", {})
+    data.setdefault("summary", {})
+    data.setdefault("epics", {})
     data["_path"] = str(path)
     data["_overrides"] = overrides or {}
     data["_sha"] = hashlib.sha256(path.read_bytes() + canonical(overrides or {}).encode()).hexdigest()
@@ -479,6 +560,8 @@ def build_draft(raw, adapter, config):
     problems = []
     for key, value in raw.items():
         kind = adapter.FIELDS.get(key)
+        if value is None:
+            continue  # null means "not given"
         if kind == "str" and not isinstance(value, str):
             problems.append(err("bad_type", "%s must be a string" % key, key))
         if kind == "list" and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
@@ -501,8 +584,9 @@ def build_draft(raw, adapter, config):
                 draft[key] = list(dict.fromkeys(list(draft[key]) + list(value)))
             else:
                 draft[key] = value
-        if config["extra"]:
-            draft["fields"] = {**config["extra"], **raw.get("fields", {})}
+        fields = {**adapter.profile_fields(config), **config["extra"], **raw.get("fields", {})}
+        if fields:
+            draft["fields"] = fields
     else:
         for key in adapter.IDENT_KEYS:
             if key in defaults:
@@ -533,12 +617,19 @@ def parent_ladder_problems(draft, config, adapter):
     if draft["operation"] == UPDATE and "parent" in draft and not (draft.get("issue_type") or "").strip():
         return [err("required_missing", "setting a parent needs the issue type", "issue_type")], [], None
     allowed = lookup_ci(ladder, draft.get("issue_type") or "")
+    waiver = draft.get("parent_waiver")
     if allowed is None:
+        if waiver:
+            return [err("bad_value", "parent_waiver applies only to a type on the parent ladder", "parent_waiver")], [], None
         return [], [], None
     parent = draft.get("parent")
+    if waiver and parent:
+        return [err("bad_value", "give a parent or a parent_waiver, not both", "parent_waiver")], [], None
     if not parent:
+        if waiver:
+            return [], [], None
         label = draft.get("issue_type") or "ticket"
-        return [err("required_missing", "%s needs a parent" % label, "parent")], [], None
+        return [err("required_missing", "%s needs a parent. If there is no epic yet, give a parent_waiver saying why" % label, "parent")], [], None
     key_re = getattr(adapter, "KEY_RE", None)
     if key_re and not key_re.match(parent):
         return [], [], None
@@ -565,23 +656,46 @@ def parent_ladder_problems(draft, config, adapter):
     return [], [], record
 
 
+def required_names(issue_type_name, config):
+    """Fields a create must carry: the base list or the type's required_for list, plus required_by_type."""
+    replacement = lookup_ci(config.get("required_for") or {}, issue_type_name)
+    if replacement is None:
+        required = list(config["required"])
+    else:
+        required = list(replacement)
+    if not any(str(name).casefold() == "summary" for name in required):
+        required = ["summary"] + required
+    issue_type = (issue_type_name or "").casefold()
+    extra_required = [n for t, names in config["required_by_type"].items() if t.casefold() == issue_type for n in names]
+    return list(dict.fromkeys(required + extra_required))
+
+
+def check_summary(draft, config):
+    """Title rules from [summary]. Exempt types skip the pattern and length checks."""
+    rules = config.get("summary") or {}
+    if "summary" not in draft or not rules:
+        return []
+    summary = draft["summary"]
+    exempt = {str(t).casefold() for t in rules.get("exempt_types", [])}
+    if (draft.get("issue_type") or "").casefold() in exempt:
+        return []
+    problems = []
+    pattern = rules.get("pattern")
+    if pattern and not re.fullmatch(pattern, summary):
+        message = "summary %r does not match the title format. %s" % (summary, rules.get("guide", ""))
+        problems.append(err("summary_format", message.rstrip(), "summary"))
+    limit = rules.get("max_length")
+    if limit and len(summary) > limit:
+        problems.append(err("summary_too_long", "summary is %d characters; the limit is %d" % (len(summary), limit), "summary"))
+    return problems
+
+
 def validate_draft(draft, config, adapter, metadata):
     problems, warnings, needs = [], [], []
     operation = draft["operation"]
     if operation == CREATE:
         issue_type_name = draft.get("issue_type") or ""
-        replacement = lookup_ci(config.get("required_for") or {}, issue_type_name)
-        if replacement is None:
-            required = list(config["required"])
-            if "summary" not in required:
-                required = ["summary"] + required
-        else:
-            required = list(replacement)
-            if not any(str(name).casefold() == "summary" for name in required):
-                required = ["summary"] + required
-        issue_type = issue_type_name.casefold()
-        extra_required = [n for t, names in config["required_by_type"].items() if t.casefold() == issue_type for n in names]
-        for name in dict.fromkeys(required + extra_required):
+        for name in required_names(issue_type_name, config):
             value = draft.get("fields", {}).get(name) if name.startswith("customfield_") else draft.get(name)
             if is_empty(value):
                 problems.append(err("required_missing", "required field %r is missing or empty" % name, name))
@@ -592,14 +706,16 @@ def validate_draft(draft, config, adapter, metadata):
         changes = set(draft) - {"operation", "key"} - set(adapter.IDENT_KEYS)
         if not changes:
             problems.append(err("no_changes", "update changes nothing", None))
+        if "parent_waiver" in draft:
+            problems.append(err("bad_value", "parent_waiver is set only on create", "parent_waiver"))
     for name in config["forbid_empty"]:
         value = draft.get("fields", {}).get(name) if name.startswith("customfield_") else draft.get(name)
         if (operation == CREATE or name in draft) and is_empty(value):
             problems.append(err("forbidden_empty", "%r may not be empty" % name, name))
-    stale_or_missing = metadata is None
+    problems += check_summary(draft, config)
+    stale_or_missing = metadata is None or "issue_types" not in metadata
+    needs = adapter.metadata_needs(draft, adapter.scope(draft), metadata, config)
     if stale_or_missing:
-        scope = adapter.scope(draft)
-        needs = adapter.metadata_needs(draft, scope)
         if config["require_metadata"]:
             problems.append(err("metadata_missing", "tracker metadata is missing or stale; fetch it and run 'metadata store' (see needs)", None))
         else:
@@ -630,6 +746,8 @@ def render(draft, draft_id, adapter, parent_read=None):
                     parent_read["key"], parent_read["issue_type"], parent_read["summary"], parent_read["status"]))
             else:
                 lines.append("%s: %s" % (key, ", ".join(value) if isinstance(value, list) else value))
+    if "parent" not in draft and "parent_waiver" in draft:
+        lines.append("parent: none (waiver: %s)" % draft["parent_waiver"])
     for key, value in sorted(draft.get("fields", {}).items()):
         lines.append("%s: %s" % (key, json.dumps(value, ensure_ascii=False)))
     if draft.get("description"):
@@ -663,6 +781,40 @@ def metadata_path(tracker, scope):
     return cache_dir() / "metadata" / ("%s-%s.json" % (tracker, safe))
 
 
+KIND_SUFFIX = {"sprint": "--sprints", "epic": "--epics", "roadmap": "--roadmap"}
+
+
+def scope_for_kind(scope, kind):
+    """Sprints and parent candidate lists each get their own cache file, so storing one never refreshes another."""
+    return scope + KIND_SUFFIX[kind] if kind in KIND_SUFFIX else scope
+
+
+def epics_config(config):
+    return {**EPICS_DEFAULTS, **(config.get("epics") or {})}
+
+
+def load_kind(tracker, scope, kind, max_age_hours):
+    """A fresh per-kind cache file that has a complete list, or None."""
+    path = metadata_path(tracker, scope_for_kind(scope, kind))
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if "issues" not in data:
+        return None
+    age_hours = (time.time() - data.get("fetched_at", 0)) / 3600
+    return data if age_hours <= max_age_hours else None
+
+
+def candidate_cache(tracker, config, kind):
+    """The cached candidate list for a kind, using that kind's age limit."""
+    scope = (config.get("defaults") or {}).get("project_key") or ""
+    ttl = epics_config(config)["cache_hours" if kind == "epic" else "roadmap_cache_hours"]
+    data = load_kind(tracker, scope, kind, ttl)
+    if data is not None and kind == "epic" and data.get("team") != (config.get("profile") or {}).get("team"):
+        return None
+    return data
+
+
 def load_metadata(tracker, scope, config):
     path = metadata_path(tracker, scope)
     if not path.is_file():
@@ -672,13 +824,38 @@ def load_metadata(tracker, scope, config):
     return data if age_hours <= config["metadata_max_age_hours"] else None
 
 
-def load_parent_record(tracker, key, config):
-    data = load_metadata(tracker, key, config)
-    if not data:
+def load_all_metadata(tracker, scope, config):
+    """Project metadata merged with the fresh sprint list, or None when neither is fresh.
+
+    Callers check for the keys they need (issue_types, fields, sprints), not for None alone.
+    """
+    base = load_metadata(tracker, scope, config)
+    sprints = load_metadata(tracker, scope_for_kind(scope, "sprint"), config)
+    if base is None and sprints is None:
         return None
-    if data.get("parent_error"):
+    merged = dict(base or {})
+    if sprints is not None and "sprints" in sprints:
+        merged["sprints"] = sprints["sprints"]
+    return merged
+
+
+def load_parent_record(tracker, key, config):
+    """A parent read from its own cache, or from a cached candidate list. None means it still has to be read."""
+    data = load_metadata(tracker, key, config)
+    if data and data.get("parent_error"):
         return {"error": data["parent_error"]}
-    return data.get("parent_read")
+    if data and data.get("parent_read"):
+        return data["parent_read"]
+    adapter = get_adapter(tracker)
+    if not hasattr(adapter, "parse_search_issue"):
+        return None
+    for kind in ("epic", "roadmap"):
+        cache = candidate_cache(tracker, config, kind)
+        for issue in (cache or {}).get("issues", []):
+            if isinstance(issue, dict) and issue.get("key") == key:
+                read, error = adapter.parse_search_issue(issue)
+                return {"error": error} if error else read
+    return None
 
 
 # ---------------------------------------------------------------- commands
@@ -792,12 +969,20 @@ def cmd_map_add(args):
 def cmd_metadata_store(args):
     adapter = get_adapter(args.tracker)
     raw = read_json_input(args.input)
-    path = metadata_path(args.tracker, args.scope)
+    path = metadata_path(args.tracker, scope_for_kind(args.scope, args.kind))
     data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    token = None
+    info = config = None
+    if args.kind in ("epic", "roadmap"):
+        info = require_config(args)
+        config = load_config(info["config_path"], info["overrides"])
     try:
         if args.kind not in adapter.METADATA_KINDS:
             raise ValueError("%s has no metadata kind %r; supported: %s" % (adapter.NAME, args.kind, ", ".join(adapter.METADATA_KINDS)))
-        adapter.store_metadata(data, args.kind, raw, args.issue_type)
+        token = adapter.store_metadata(data, args.kind, raw, args.issue_type, page=args.page)
+        if args.kind == "epic":
+            # The epic list belongs to one team. Record which, so a later change of team misses the cache.
+            data["team"] = (config.get("profile") or {}).get("team")
         if args.kind == "parent" and data.get("parent_read"):
             got = str(data["parent_read"].get("key", ""))
             if got.casefold() != args.scope.casefold():
@@ -805,10 +990,73 @@ def cmd_metadata_store(args):
                 data.pop("parent_read", None)
     except ValueError as exc:
         raise Fail(EXIT_REFUSED, str(exc))
-    data["fetched_at"] = time.time()
+    result = {"ok": True, "path": None, "kind": args.kind, "scope": args.scope}
+    if token:
+        # A paged list is not usable until its last page lands. The next page is built from the same config.
+        nxt = adapter.epic_search(config, args.kind, token)
+        nxt["then"] = "ticketer.py metadata store --tracker %s --scope %s --kind %s --page next --config %s --input -" % (
+            args.tracker, args.scope, args.kind, shlex.quote(info["config_path"]))
+        result.update({"more": True, "next": nxt, "path": str(path)})
+    else:
+        data["fetched_at"] = time.time()
+        result["path"] = str(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    return {"ok": True, "path": str(path), "kind": args.kind, "scope": args.scope}, 0
+    return result, 0
+
+
+STOP_WORDS = {"the", "and", "for", "with", "from", "into", "that", "this", "its", "add"}
+
+
+def _words(text):
+    return {w for w in re.findall(r"[a-z0-9]+", (text or "").casefold()) if len(w) > 2 and w not in STOP_WORDS}
+
+
+def rank_candidates(issues, query, limit):
+    """Score each cached issue by how many query words its summary contains. Ties keep the tracker's order."""
+    wanted = _words(query)
+    rows = []
+    for issue in issues:
+        if not isinstance(issue, dict) or not issue.get("key"):
+            continue
+        fields = issue.get("fields") if isinstance(issue.get("fields"), dict) else {}
+        summary = str(fields.get("summary") or "")
+        status = fields.get("status") or {}
+        rows.append({
+            "key": issue["key"],
+            "summary": summary,
+            "status": status.get("name") if isinstance(status, dict) else status,
+            "score": len(wanted & _words(summary)),
+        })
+    ranked = sorted(rows, key=lambda r: -r["score"])
+    return ranked[:limit], sum(1 for r in rows if r["score"] > 0), len(rows)
+
+
+def cmd_candidates(args):
+    """Shortlist of open epics for the team, or of roadmap items, from the cache. Emits the tracker read when stale."""
+    info = require_config(args)
+    config = load_config(info["config_path"], info["overrides"])
+    adapter = get_adapter(config["tracker"])
+    if not hasattr(adapter, "epic_search"):
+        raise Fail(EXIT_REFUSED, "%s has no parent candidate lists" % adapter.NAME)
+    try:
+        descriptor = adapter.epic_search(config, args.kind)
+    except ValueError as exc:
+        raise Fail(EXIT_CONFIG, str(exc))
+    scope = (config.get("defaults") or {}).get("project_key") or ""
+    cache = candidate_cache(adapter.NAME, config, args.kind)
+    if cache is None or args.refresh:
+        need = {
+            "kind": args.kind, "operation": descriptor["operation"], "payload": descriptor["payload"],
+            "then": "ticketer.py metadata store --tracker %s --scope %s --kind %s --config %s --input -" % (
+                adapter.NAME, scope, args.kind, shlex.quote(info["config_path"])),
+        }
+        return {"ok": True, "source": "tracker", "shown": [], "needs": [need],
+                "ask": "Run the tracker call. Pipe its raw result to the 'then' command. If that command reports "
+                       "'more', run its 'next' call and pipe the result the same way. Then run candidates again."}, 0
+    shown, matches, total = rank_candidates(cache.get("issues", []), args.query, args.limit)
+    return {"ok": True, "source": "cache", "cached_at": cache.get("fetched_at"), "total": total,
+            "matches": matches, "shown": shown, "more": total > args.limit, "needs": []}, 0
 
 
 def cmd_draft(args):
@@ -817,7 +1065,7 @@ def cmd_draft(args):
     adapter = get_adapter(config["tracker"])
     raw = read_json_input("-")
     draft, notes = build_draft(raw, adapter, config)
-    metadata = load_metadata(adapter.NAME, adapter.scope(draft), config)
+    metadata = load_all_metadata(adapter.NAME, adapter.scope(draft), config)
     problems, warnings, needs, parent_read = validate_draft(draft, config, adapter, metadata)
     if problems:
         return {"ok": False, "error": "draft is invalid; fix the errors and run draft again",
@@ -857,7 +1105,7 @@ def cmd_submit(args):
         raise Fail(EXIT_REFUSED, "draft is older than %s hours; run draft again" % config["draft_max_age_hours"])
     adapter = get_adapter(record["tracker"])
     draft = record["draft"]
-    metadata = load_metadata(adapter.NAME, adapter.scope(draft), config)
+    metadata = load_all_metadata(adapter.NAME, adapter.scope(draft), config)
     problems, warnings, needs, _parent_read = validate_draft(draft, config, adapter, metadata)
     if problems:
         return {"ok": False, "error": "draft no longer validates", "errors": problems, "needs": needs}, EXIT_REFUSED
@@ -866,14 +1114,17 @@ def cmd_submit(args):
         body_path = cache_dir() / "bodies" / ("%s.md" % record["id"])
         body_path.parent.mkdir(parents=True, exist_ok=True)
         body_path.write_text(draft["description"] + "\n", encoding="utf-8")
-    descriptor = adapter.build(draft, str(body_path) if body_path else None)
+    built = adapter.build(draft, str(body_path) if body_path else None, config)
+    follow_up = built.pop("follow_up", [])
     record["status"] = "emitted"
     record["emitted_at"] = time.time()
     save_record(record)
     return {
-        "ok": True, "id": record["id"], "descriptor": descriptor,
-        "readback": adapter.readback(draft),
-        "next": "Execute 'descriptor' with the matching tool (references/tool-map.md). Then run the 'readback' "
+        "ok": True, "id": record["id"], "descriptor": built,
+        "follow_up": follow_up,
+        "readback": adapter.readback(draft, config),
+        "next": "Execute 'descriptor' with the matching tool (references/tool-map.md). Then run each 'follow_up' "
+                "in order, substituting the placeholder with the key it returned. Then run the 'readback' "
                 "operation, substituting the placeholder, and pipe its JSON to: ticketer.py verify --draft %s --result -" % record["id"],
         "warnings": warnings,
     }, 0
@@ -884,8 +1135,9 @@ def cmd_verify(args):
     if record["status"] not in ("emitted", "verified"):
         raise Fail(EXIT_STATE, "draft is %s; submit it first" % record["status"])
     adapter = get_adapter(record["tracker"])
+    config = load_config(record["config_path"])
     result = read_json_input(args.result)
-    mismatches, unverifiable, ref = adapter.diff(record["draft"], result)
+    mismatches, unverifiable, ref = adapter.diff(record["draft"], result, config)
     ok = not mismatches
     if ok:
         record["status"], record["ref"] = "verified", ref
@@ -986,6 +1238,45 @@ def cmd_find_parent(args):
     return result, 0
 
 
+def cmd_context(args):
+    """Everything the agent needs before drafting, in one read: profile, required fields, template, title rules, sprint."""
+    info = require_config(args)
+    config = load_config(info["config_path"], info["overrides"])
+    adapter = get_adapter(config["tracker"])
+    issue_type = (args.issue_type or "").strip()
+    defaults = config.get("defaults") or {}
+    scope = adapter.scope(dict(defaults))
+    metadata = load_all_metadata(adapter.NAME, scope, config)
+    profile = config.get("profile") or {}
+    profile_names = list(getattr(adapter, "PROFILE_FIELDS", {}))
+    template = find_template(issue_type, config)
+    rules = config.get("summary") or {}
+    exempt = {str(t).casefold() for t in rules.get("exempt_types", [])}
+    extra = adapter.context_extra(config, issue_type, metadata)
+    eligible = bool((extra.get("sprint") or {}).get("eligible"))
+    stub = {"operation": CREATE, "issue_type": issue_type, "cloud_id": defaults.get("cloud_id"),
+            "project_key": defaults.get("project_key"), "sprint": "current" if eligible else None}
+    return {
+        "ok": True,
+        "tracker": adapter.NAME,
+        "issue_type": issue_type or None,
+        "profile": {name: profile.get(name) for name in profile_names},
+        "profile_missing": [name for name in profile_names if not profile.get(name)],
+        "required": required_names(issue_type, config),
+        "template_headings": re.findall(r"^##\s+(.+?)\s*$", template.read_text(encoding="utf-8"), re.M) if template else [],
+        "summary": {
+            "pattern": rules.get("pattern"),
+            "max_length": rules.get("max_length"),
+            "guide": rules.get("guide"),
+            "applies": bool(rules) and (issue_type or "").casefold() not in exempt,
+        },
+        "parent_allowed": lookup_ci(config.get("parent_ladder") or {}, issue_type),
+        "metadata_fresh": metadata is not None,
+        "needs": adapter.metadata_needs(stub, scope, metadata, config),
+        **extra,
+    }, 0
+
+
 def parser():
     top = argparse.ArgumentParser(prog="ticketer.py", description=__doc__)
     sub = top.add_subparsers(dest="command", required=True)
@@ -1018,12 +1309,27 @@ def parser():
     p = sub.add_parser("metadata", help="cache tracker metadata the agent fetched")
     msub = p.add_subparsers(dest="metadata_command", required=True)
     s = msub.add_parser("store")
+    common(s)
     s.add_argument("--tracker", required=True, choices=sorted(ADAPTERS))
     s.add_argument("--scope", required=True, help="Jira project key or GitHub owner/repo")
     s.add_argument("--kind", required=True, choices=sorted({k for a in ADAPTERS.values() for k in a.METADATA_KINDS}))
     s.add_argument("--issue-type")
+    s.add_argument("--page", choices=["first", "next"], default="first", help="for paged lists: first, then next until none is returned")
     s.add_argument("--input", default="-")
     s.set_defaults(fn=cmd_metadata_store)
+
+    p = sub.add_parser("context", help="one read: profile, required fields, template, title rules, sprint state")
+    common(p)
+    p.add_argument("--issue-type", help="issue type to describe; omit for the team-wide view")
+    p.set_defaults(fn=cmd_context)
+
+    p = sub.add_parser("candidates", help="shortlist cached open epics or roadmap items; emits a tracker read when stale")
+    common(p)
+    p.add_argument("--kind", required=True, choices=["epic", "roadmap"])
+    p.add_argument("--query", default="", help="words from the ticket summary or the person's phrasing")
+    p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--refresh", action="store_true", help="re-read the tracker even when the cache is fresh")
+    p.set_defaults(fn=cmd_candidates)
 
     p = sub.add_parser("draft", help="read a draft as JSON on stdin; validate, render, hash")
     common(p)

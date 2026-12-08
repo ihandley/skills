@@ -14,8 +14,13 @@ Payload keys are the tracker's own parameter names, so pass them through unchang
 | `jira.edit_issue` | `editJiraIssue` | none |
 | `jira.get_issue` | `getJiraIssue` | none |
 | `jira.search_issues` | `searchJiraIssuesUsingJql` | none |
+| `jira.list_board_sprints` | `listJiraBoardSprints` (pass `state: "active"`) | none |
 
-`jira.create_issue` payload keys are the tool's parameters. `additional_fields` holds labels, priority, components and custom fields. `parent` and `assignee_account_id` are top-level.
+`jira.create_issue` payload keys are the tool's parameters. `additional_fields` holds labels, priority, components, the sprint id, and custom fields. `parent` and `assignee_account_id` are top-level.
+
+`jira.search_issues` also serves the parent candidate lists (`candidates --kind epic|roadmap`). When `payload` carries `nextPageToken` or a result reports more pages, pipe the raw result to its `then` command. Repeat with the `next` descriptor it returns until it reports no more.
+
+`jira.create_issue` can return a `follow_up` list. Run each entry in order after the create, replacing `<KEY returned by create>` with the key the create returned. Team is set this way because Jira rejects it on create.
 
 ## GitHub Issues
 

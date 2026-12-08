@@ -187,8 +187,12 @@ The subject the journal is in the middle of.
 _Avoid_: Topic, context
 
 **Pace**:
-Points one person finished per week, read from history.
-_Avoid_: Velocity, throughput, speed
+Items one person finished per week, read from history. The count is of items, not story points.
+_Avoid_: Velocity, throughput, speed, points per week
+
+**Item**:
+A leaf ticket. It is the unit of Pace and of remaining work. Epics and parents of sub-tasks are not items.
+_Avoid_: Story, card, issue
 
 **Capacity share**:
 The fraction of pace one body of work gets, given as a range.
@@ -198,10 +202,18 @@ _Avoid_: Allocation, focus factor
 The date by which half of the simulated runs finish.
 _Avoid_: Estimate, target, 50% date
 
+**Start date**:
+The date the work starts. It is written to the tracker with the Due date.
+_Avoid_: Likely date, kickoff
+
 **Due date**:
-The date by which 85% of the simulated runs finish. It is the date written to the tracker.
+The date by which 85% of the simulated runs finish. It is written to the tracker with the Start date.
 _Avoid_: Deadline, commitment, 85% date
 
 **Forecast**:
 A dated range with a probability and an expiry. A single date is not a forecast.
 _Avoid_: Estimate, plan, prediction
+
+**Hours estimate**:
+A three-point estimate in hours (minimum, most likely, maximum) written into a ticket description. It describes size. It never produces a date.
+_Avoid_: PERT hours, story points, forecast

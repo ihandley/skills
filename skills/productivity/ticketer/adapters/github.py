@@ -16,7 +16,9 @@ METADATA_KINDS = ("labels",)
 IDENT_KEYS = ("repo",)
 SUPPORTS_EXTRA = False
 NORMALIZE_LABELS = False
-REJECTED_CONFIG_KEYS = {"parent_ladder", "parent_allow", "parent_project", "parent_match_field", "parent_match_type"}
+REJECTED_CONFIG_KEYS = {"parent_ladder", "parent_allow", "parent_project", "parent_match_field", "parent_match_type",
+                        "profile", "sprint", "summary", "epics"}
+PROFILE_FIELDS = {}
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 NUMBER_RE = re.compile(r"^[0-9]+$")
@@ -50,7 +52,17 @@ def scope(draft):
     return draft.get("repo") or ""
 
 
-def metadata_needs(draft, scope_value):
+def profile_fields(config):
+    return {}
+
+
+def context_extra(config, issue_type, metadata):
+    return {}
+
+
+def metadata_needs(draft, scope_value, metadata=None, config=None):
+    if metadata is not None and "labels" in metadata:
+        return []
     repo = scope_value or "<owner/repo>"
     return [{
         "kind": "labels", "operation": "github.list_labels", "payload": {"repo": repo},
@@ -68,7 +80,7 @@ def find_parent_types(config, types, parent_keys=None):
     return None
 
 
-def store_metadata(data, kind, raw, issue_type):
+def store_metadata(data, kind, raw, issue_type, page=None):
     if kind != "labels":
         raise ValueError("github has no metadata kind %r" % kind)
     items = raw if isinstance(raw, list) else (raw.get("labels") or raw.get("items") or [] if isinstance(raw, dict) else [])
@@ -95,7 +107,7 @@ def validate(draft, config, metadata):
     return problems
 
 
-def build(draft, body_path):
+def build(draft, body_path, config=None):
     if draft["operation"] == "create":
         payload = {"repo": draft["repo"], "title": draft["summary"]}
         if draft.get("description"):
@@ -122,7 +134,7 @@ def build(draft, body_path):
             "note": "labels and assignees replace the whole list; a milestone is set by title or number"}
 
 
-def readback(draft):
+def readback(draft, config=None):
     number = draft.get("key") or "<number returned by create>"
     return {"operation": "github.get_issue", "payload": {"repo": draft["repo"], "number": number}}
 
@@ -134,7 +146,7 @@ def _names(items, field):
     return sorted(x.casefold() for x in out if x)
 
 
-def diff(draft, result):
+def diff(draft, result, config=None):
     mismatches, unverifiable = [], []
     result = result if isinstance(result, dict) else {}
 
