@@ -32,6 +32,7 @@ def inputs(**over):
         "seed": 7,
         "trials": 2000,
         "history": HISTORY,
+        "unit": "items",
     }
     base.update(over)
     return base
@@ -145,6 +146,32 @@ class TestHistoryFile(ForecastCase):
         self.assertEqual(out, self.ok(inputs()) | {"inputs": out["inputs"]})
 
 
+class TestSavedHistoryMarker(ForecastCase):
+    def test_saved_history_without_unit_is_refused(self):
+        data = inputs()
+        del data["unit"]
+        r = self.run_cli(data)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no unit marker", r.stderr)
+        self.assertEqual(r.stdout, "")
+
+    def test_history_file_without_unit_is_refused(self):
+        (self.dir / "hist.json").write_text(json.dumps(HISTORY))
+        data = inputs(history_file="hist.json")
+        del data["history"], data["unit"]
+        r = self.run_cli(data)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no unit marker", r.stderr)
+
+    def test_jira_results_do_not_need_the_marker(self):
+        (self.dir / "raw.json").write_text(json.dumps({"issues": [
+            issue("A-1", None, [("2026-10-06", "In Progress", "Done")]),
+        ]}))
+        data = inputs(as_of=PACE_AS_OF, assignee="ian", jira_results_file="raw.json")
+        del data["history"], data["unit"]
+        self.ok(data)
+
+
 class TestBadInputs(ForecastCase):
     def test_missing_remaining_items_refused(self):
         data = inputs()
@@ -209,6 +236,13 @@ class TestPaceCounting(PaceCase):
         weeks, _ = self.pace([t])
         self.assertEqual(weeks["2026-08-31"], 1)
         self.assertEqual(weeks["2026-10-12"], 0)
+
+    def test_ready_and_released_statuses_count_as_pace(self):
+        ready = issue("A-1", 3, [("2026-10-06", "In Progress", "Ready for Test")], status="Ready for Test")
+        release = issue("A-2", 3, [("2026-10-13", "In Progress", "Ready to Release")], status="Ready to Release")
+        weeks, _ = self.pace([ready, release])
+        self.assertEqual(weeks["2026-10-05"], 1)
+        self.assertEqual(weeks["2026-10-12"], 1)
 
     def test_first_entry_wins_after_reopen(self):
         t = issue("A-1", 3, [

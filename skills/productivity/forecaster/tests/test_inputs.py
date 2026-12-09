@@ -267,7 +267,7 @@ class TestSet(InputsCase):
         self.assertNotIn("as_of", self.read())
 
     def test_saved_file_feeds_forecast(self):
-        self.set("epic=LV-1", "remaining_items=20", "start_date=2026-11-23", "seed=1", "trials=500",
+        self.set("epic=LV-1", "remaining_items=20", "start_date=2026-11-23", "seed=1", "trials=500", "unit=items",
                  'history=[{"week": "2026-09-07", "points": 5}, {"week": "2026-09-14", "points": 7}]')
         proc = subprocess.run([sys.executable, str(FORECASTER), "forecast", "--inputs", str(self.path)],
                               capture_output=True, text=True)

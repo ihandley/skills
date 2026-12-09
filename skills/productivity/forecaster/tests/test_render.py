@@ -18,6 +18,7 @@ INPUTS = {
     "initiative": "LV-1", "scope_file": str(FIXTURES / "scope_search.json"), "start_date": "2026-11-23",
     "as_of": "2026-11-18", "capacity_share": [0.5, 0.7], "december_factor": 0.6, "seed": 7, "trials": 500,
     "history": [{"week": "2026-09-07", "points": 4}, {"week": "2026-09-14", "points": 8}],
+    "unit": "items",
 }
 
 

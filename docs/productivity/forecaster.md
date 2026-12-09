@@ -16,7 +16,9 @@ Reach for it when you need dates for an epic or a chain of epics, backed by your
 In an inputs file, `forecaster-inputs.json` in the workspace by default. You can edit it by hand at any time, and the agent tells you its path.
 
 **Where does Pace come from?**
-From the leaf tickets you finished each week over the 12 whole weeks before the as-of date, read from the Jira status changelog. Holiday weeks stay in as zero. A ticket counts whether or not it has story points.
+From the leaf tickets you finished each week over the 12 whole weeks before the as-of date, read from the Jira status changelog. A ticket counts once, in the week it first reached Testing, Ready for Test, Ready to Release, Released or Done. Holiday weeks stay in as zero. A ticket counts whether or not it has story points.
+
+Saved weekly history from an older run is refused unless the inputs file sets `unit` to `items`. Those values were story points before the change, so the file has to be checked and marked first.
 
 **What happened to story points?**
 They are retired. A saved inputs file that still carries them is refused, and the agent tells you to drop those keys and rerun with items. An hours estimate written in a description is shown as a size. It does not move a date.

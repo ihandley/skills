@@ -43,8 +43,12 @@ POINTS_RETIRED = (
     "story points are retired. This inputs file still carries them "
     '(unit "points", remaining_points, or points_field). Drop those keys and rerun with items.'
 )
+SAVED_HISTORY_UNMARKED = (
+    "saved weekly Pace has no unit marker, so it could hold story points. Check each week is an item count, "
+    'then set unit to "items" in the inputs file and rerun.'
+)
 WINDOW_WEEKS = 12
-COUNT_STATUSES = ("Testing", "Done")
+COUNT_STATUSES = ("Testing", "Ready for Test", "Ready to Release", "Released", "Done")
 CANCELED = "Canceled"
 MIN_ACTIVE_WEEKS = 6
 VOLATILE_CV = 1.0
@@ -97,8 +101,9 @@ def queries(inputs_path: Path) -> dict:
     if not data.get("assignee"):
         raise Refusal("inputs file is missing required field: assignee")
     start = window_start(data).isoformat()
+    statuses = ", ".join(f'"{s}"' for s in COUNT_STATUSES)
     jql = (
-        f'assignee = "{data["assignee"]}" AND status changed TO ("Testing", "Done") '
+        f'assignee = "{data["assignee"]}" AND status changed TO ({statuses}) '
         f'AFTER "{start}" ORDER BY updated ASC'
     )
     return {
@@ -190,6 +195,10 @@ def history_warnings(history: list[dict]) -> list[str]:
 def load_history(data: dict, base: Path) -> tuple[list[dict], list[str], list[str]]:
     warnings, unpointed = [], []
     history = data.get("history")
+    supplied = history is not None or bool(data.get("history_file"))
+    if supplied and data.get("unit") != "items":
+        # Saved history keeps the old "points" key, so nothing in the file says what it counts.
+        raise Refusal(SAVED_HISTORY_UNMARKED)
     if history is None and data.get("history_file"):
         history = load_json(base / data["history_file"], "history file")
     if history is None and data.get("jira_results_file"):
@@ -203,7 +212,7 @@ def load_history(data: dict, base: Path) -> tuple[list[dict], list[str], list[st
 
 
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$")
-NOT_IN_DATES_STATUS = "testing"
+NOT_IN_DATES_STATUSES = ("testing", "ready for test")
 
 
 HOURS_BLOCK = re.compile(
@@ -363,7 +372,7 @@ def scope(data: dict, base: Path, unit: str = DEFAULT_UNIT) -> dict:
         status = f["status"]
         if status["statusCategory"]["key"] == "done" or status["name"].lower() == "canceled":
             continue
-        if status["name"].lower() == NOT_IN_DATES_STATUS:
+        if status["name"].lower() in NOT_IN_DATES_STATUSES:
             rows[epic][parked_key] += 1
         else:
             rows[epic][remaining_key] += 1
